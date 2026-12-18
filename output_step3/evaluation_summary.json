@@ -1,0 +1,75 @@
+{
+  "step1_acquisition_metrics": {
+    "fte_gallery": {
+      "total": 726,
+      "success": 726,
+      "failed": 0,
+      "fte_percent": 0.0,
+      "failure_breakdown": {}
+    },
+    "fta_probe": {
+      "total": 1872,
+      "success": 1872,
+      "failed": 0,
+      "fta_percent": 0.0,
+      "failure_breakdown": {}
+    },
+    "closed_set_post_seg": {
+      "active_classes": 363,
+      "repaired_classes_from_probe": 0,
+      "dropped_classes_insufficient_valid": 0,
+      "final_gallery_count": 726,
+      "final_probe_count": 1872
+    }
+  },
+  "methods": [
+    {
+      "file": "distance_matrix_gabor.npz",
+      "method": "1D Log-Gabor (Hamming)",
+      "n_classes": 363,
+      "n_probes": 1872,
+      "rank1_rr_percent": 82.69,
+      "cms_5_percent": 92.41,
+      "cms_10_percent": 94.39,
+      "cms_20_percent": 95.78,
+      "cms_50_percent": 96.9,
+      "decidability_d_prime": 2.041,
+      "mu_genuine": 0.3404,
+      "std_genuine": 0.0819,
+      "mu_impostor": 0.4695,
+      "std_impostor": 0.036
+    },
+    {
+      "file": "distance_matrix_lbp_grid.npz",
+      "method": "Partitioned LBP Grid (4x16)",
+      "n_classes": 363,
+      "n_probes": 1872,
+      "rank1_rr_percent": 76.07,
+      "cms_5_percent": 86.81,
+      "cms_10_percent": 89.16,
+      "cms_20_percent": 91.72,
+      "cms_50_percent": 95.35,
+      "decidability_d_prime": 0.5038,
+      "mu_genuine": 0.1808,
+      "std_genuine": 0.1164,
+      "mu_impostor": 0.2387,
+      "std_impostor": 0.1133
+    },
+    {
+      "file": "distance_matrix_lbp_horizontal.npz",
+      "method": "Partitioned LBP Horizontal (4x1)",
+      "n_classes": 363,
+      "n_probes": 1872,
+      "rank1_rr_percent": 40.49,
+      "cms_5_percent": 62.45,
+      "cms_10_percent": 70.62,
+      "cms_20_percent": 77.3,
+      "cms_50_percent": 85.2,
+      "decidability_d_prime": 0.0992,
+      "mu_genuine": 0.0449,
+      "std_genuine": 0.2089,
+      "mu_impostor": 0.0659,
+      "std_impostor": 0.2159
+    }
+  ]
+}

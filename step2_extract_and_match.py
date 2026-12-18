@@ -9,16 +9,20 @@ import numpy as np
 CONFIG = {
     "manifest_path": "output_step1/processed_manifest.json",
     "output_dir": "output_step2",
-    # Modalità di partizionamento LBP (Lezione 10 - Partitioned LBP):
-    # - "horizontal": bande orizzontali (anatomicamente significative)
-    # - "vertical":   bande verticali (settori angolari dell'iride)
-    # - "grid":       griglia 2D (n_rows x n_cols blocchi)
+    # Configurazione Partitioned LBP (Lezione 10 - Partitioned LBP)
     "partition_mode": "grid",
-    "n_rows": 4,   # Usato se mode è "horizontal" o "grid"
-    "n_cols": 8,   # Usato se mode è "vertical" o "grid"
-    # Numero di bin per l'istogramma LBP (256 per LBP standard a 8 bit)
-    # Usando 32 bin raggruppati si ottiene un vettore più compatto e robusto al rumore
+    "n_rows": 4,
+    "n_cols": 16,
     "hist_bins": 32,
+    # Soglia minima di pixel ROI validi in un blocco (sotto questa soglia il blocco
+    # viene considerato occluso e pesato a 0 nel matching Chi-quadro)
+    "min_block_valid_ratio": 0.20,
+    # Configurazione 1D Log-Gabor IrisCode (Daugman/Masek)
+    "gabor_row_step": 4,      # 64 / 4 = 16 bande radiali
+    "gabor_col_step": 2,      # 256 / 2 = 128 campioni angolari -> 4096 bit
+    "gabor_wavelength": 16.0,
+    "gabor_sigma_on_f": 0.55,
+    "gabor_max_shift": 4,     # Compensazione rotazione +-4 step (+-5.6 gradi)
 }
 
 
@@ -36,7 +40,7 @@ def compute_lbp_map(gray: np.ndarray) -> np.ndarray:
     h, w = gray.shape
     center = gray[1:h-1, 1:w-1]
 
-    # Estrazione dei 8 vicini (pesi 1, 2, 4, 8, 16, 32, 64, 128)
+    # Estrazione degli 8 vicini (pesi 1, 2, 4, 8, 16, 32, 64, 128)
     lbp = np.zeros((h - 2, w - 2), dtype=np.uint8)
     neighbors = [
         (gray[0:h-2, 0:w-2], 1),    # top-left
@@ -52,29 +56,28 @@ def compute_lbp_map(gray: np.ndarray) -> np.ndarray:
     for neighbor, weight in neighbors:
         lbp |= ((neighbor >= center).astype(np.uint8) * weight)
 
-    # Aggiungiamo un bordo di 1 pixel per mantenere la shape originale (h, w)
     lbp_padded = np.pad(lbp, pad_width=1, mode="edge")
     return lbp_padded
 
 
 # ==============================================================================
-# 3. ESTRAZIONE DEL CODICE (PARTITIONED LBP HISTOGRAMS + MASCHERA)
+# 3. ESTRAZIONE DEL CODICE: PARTITIONED LBP + MASCHERA
 # ==============================================================================
 def extract_partitioned_lbp(
     iris_norm: np.ndarray,
     valid_mask: np.ndarray,
     mode: str = "grid",
     n_rows: int = 4,
-    n_cols: int = 8,
+    n_cols: int = 16,
     bins: int = 32,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Divide la striscia normalizzata in blocchi/bande e calcola l'istogramma LBP
-    normalizzato per ciascuna regione utilizzando SOLO i pixel validi (mask == 1).
+    normalizzato per ciascuna regione utilizzando SOLO i pixel validi (mask == 0).
 
     Restituisce:
-      - feature_vector: vettore 1D concatenazione di tutti gli istogrammi
-      - block_valid_ratio: frazione di pixel validi in ogni blocco (peso di affidabilità)
+      - block_histograms: matrice (n_blocks, bins) con l'istogramma di ciascun blocco
+      - block_valid_ratio: vettore (n_blocks,) con la frazione di pixel validi per blocco
     """
     lbp_map = compute_lbp_map(iris_norm)
     h, w = lbp_map.shape
@@ -108,52 +111,145 @@ def extract_partitioned_lbp(
             if valid_pixels.size > 0:
                 hist, _ = np.histogram(valid_pixels, bins=bins, range=(0, 256))
                 hist = hist.astype(np.float32)
-                # Normalizzazione L1 per rendere l'istogramma invariante al numero di pixel validi
                 hist /= (hist.sum() + 1e-8)
             else:
                 hist = np.zeros(bins, dtype=np.float32)
 
             histograms.append(hist)
 
-    feature_vector = np.concatenate(histograms, axis=0)
-    block_valid_ratio = np.array(valid_ratios, dtype=np.float32)
-    return feature_vector, block_valid_ratio
+    return np.stack(histograms, axis=0), np.array(valid_ratios, dtype=np.float32)
 
 
-# ==============================================================================
-# 4. CALCOLO DELLA MATRICE DELLE DISTANZE (CHI-QUADRO)
-# ==============================================================================
-def compute_chi_square_distance_matrix(
-    probe_feats: np.ndarray,
-    gallery_feats: np.ndarray,
+def compute_weighted_chi_square_distance_matrix(
+    probe_blocks: np.ndarray,
+    probe_weights: np.ndarray,
+    gallery_blocks: np.ndarray,
+    gallery_weights: np.ndarray,
+    min_valid_ratio: float = 0.20,
     batch_size: int = 128,
 ) -> np.ndarray:
     """
-    Calcola la matrice delle distanze M (N_probe x N_gallery) usando la distanza
-    Chi-quadro:  d(P, G) = sum( (P - G)^2 / (P + G + eps) )
-
-    L'elaborazione a batch evita picchi di memoria su dataset con migliaia di campioni.
+    Calcola la matrice delle distanze Chi-quadro PESATA sui blocchi validi.
+    I blocchi occlusi (valid_ratio < min_valid_ratio) ricevono peso 0 così da
+    non generare falsi match tra due iridi con palpebre chiuse nella stessa zona.
     """
-    n_probe = probe_feats.shape[0]
-    n_gallery = gallery_feats.shape[0]
+    n_probe = probe_blocks.shape[0]
+    n_gallery = gallery_blocks.shape[0]
     dist_matrix = np.zeros((n_probe, n_gallery), dtype=np.float32)
     eps = 1e-8
 
+    pw_eff = np.where(probe_weights >= min_valid_ratio, probe_weights, 0.0)
+    gw_eff = np.where(gallery_weights >= min_valid_ratio, gallery_weights, 0.0)
+
     for start in range(0, n_probe, batch_size):
         end = min(start + batch_size, n_probe)
-        p_batch = probe_feats[start:end, None, :]     # (B, 1, D)
-        g_all = gallery_feats[None, :, :]             # (1, N_gallery, D)
+        p_b = probe_blocks[start:end, None, :, :]   # (B_sz, 1, N_blk, bins)
+        g_all = gallery_blocks[None, :, :, :]       # (1, N_gal, N_blk, bins)
 
-        diff_sq = (p_batch - g_all) ** 2
-        denom = p_batch + g_all + eps
-        dist_matrix[start:end, :] = np.sum(diff_sq / denom, axis=2)
+        chi_per_blk = np.sum(((p_b - g_all) ** 2) / (p_b + g_all + eps), axis=3)
+        w_joint = pw_eff[start:end, None, :] * gw_eff[None, :, :]
+        w_sum = np.sum(w_joint, axis=2)
+
+        dist_matrix[start:end, :] = np.where(
+            w_sum > 1e-6,
+            np.sum(chi_per_blk * w_joint, axis=2) / (w_sum + eps),
+            2.0,
+        )
 
     return dist_matrix
 
 
 # ==============================================================================
+# 4. ESTRAZIONE DEL CODICE: 1D LOG-GABOR IRISCODE + HAMMING DISTANCE MASCHERATA
+# ==============================================================================
+def extract_log_gabor_iriscode(
+    iris_norm: np.ndarray,
+    valid_mask: np.ndarray,
+    row_step: int = 4,
+    col_step: int = 2,
+    wavelength: float = 16.0,
+    sigma_on_f: float = 0.55,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Codifica l'iride normalizzata tramite filtro 1D Log-Gabor lungo l'asse angolare
+    (quantizzazione di fase in 2 bit per punto: Re >= 0, Im >= 0), producendo
+    IrisCode booleano e maschera di validità (mask == 0 -> True).
+    """
+    n_theta = iris_norm.shape[1]
+    freqs = np.fft.fftfreq(n_theta)
+    fo = 1.0 / wavelength
+    lg_filter = np.zeros(n_theta, dtype=np.float64)
+    pos = freqs > 0
+    lg_filter[pos] = np.exp(
+        -(np.log(freqs[pos] / fo) ** 2) / (2.0 * (np.log(sigma_on_f) ** 2))
+    )
+
+    sub_strip = iris_norm[::row_step, :].astype(np.float64) - 127.5
+    sub_valid = (valid_mask[::row_step, ::col_step] == 0)
+
+    spectrum = np.fft.fft(sub_strip, axis=1)
+    response = np.fft.ifft(spectrum * lg_filter[None, :], axis=1)[:, ::col_step]
+
+    r_cnt, c_cnt = response.shape
+    code = np.empty((r_cnt, c_cnt * 2), dtype=bool)
+    code[:, 0::2] = (response.real >= 0.0)
+    code[:, 1::2] = (response.imag >= 0.0)
+
+    vmask = np.empty((r_cnt, c_cnt * 2), dtype=bool)
+    vmask[:, 0::2] = sub_valid
+    vmask[:, 1::2] = sub_valid
+    return code, vmask
+
+
+def compute_masked_hamming_distance_matrix(
+    probe_codes: np.ndarray,
+    probe_masks: np.ndarray,
+    gallery_codes: np.ndarray,
+    gallery_masks: np.ndarray,
+    max_shift: int = 4,
+) -> np.ndarray:
+    """
+    Calcola la Fractional Hamming Distance mascherata con ricerca del minimo su
+    shift circolari orizzontali [-max_shift, +max_shift] per compensare la rotazione.
+    """
+    n_probe, n_rows, n_cols2 = probe_codes.shape
+    n_bits = n_rows * n_cols2
+
+    gc_f = gallery_codes.reshape(-1, n_bits).astype(np.float32)
+    gm_f = gallery_masks.reshape(-1, n_bits).astype(np.float32)
+    gm_c = gc_f * gm_f
+
+    pc_f_orig = probe_codes.astype(np.float32)
+    pm_f_orig = probe_masks.astype(np.float32)
+
+    best_dm = None
+    for shift in range(-max_shift, max_shift + 1):
+        step = shift * 2
+        p_c = np.roll(pc_f_orig, step, axis=2).reshape(n_probe, n_bits)
+        p_m = np.roll(pm_f_orig, step, axis=2).reshape(n_probe, n_bits)
+        pm_c = p_c * p_m
+
+        denom = p_m @ gm_f.T
+        num = (pm_c @ gm_f.T) + (p_m @ gm_c.T) - 2.0 * (pm_c @ gm_c.T)
+        hd = np.where(denom > 100.0, num / np.maximum(denom, 1.0), 1.0).astype(np.float32)
+        best_dm = hd if best_dm is None else np.minimum(best_dm, hd)
+
+    return best_dm
+
+
+# ==============================================================================
 # 5. ESECUZIONE PIPELINE STEP 2
 # ==============================================================================
+def _rank1_preview(dist_matrix: np.ndarray, probe_labels: list[str], gallery_labels: list[str]) -> tuple[float, int]:
+    nearest_idx = np.argmin(dist_matrix, axis=1)
+    correct = sum(
+        1 for p_i, g_i in enumerate(nearest_idx)
+        if probe_labels[p_i] == gallery_labels[g_i]
+    )
+    rr = (correct / len(probe_labels)) * 100.0 if probe_labels else 0.0
+    return rr, correct
+
+
 def run_step2():
     manifest_path = Path(CONFIG["manifest_path"])
     if not manifest_path.exists():
@@ -171,81 +267,109 @@ def run_step2():
     gallery_items = manifest["data"]["gallery"]
     probe_items = manifest["data"]["probe"]
 
-    print(
-        f"[1/3] Estrazione feature Partitioned LBP "
-        f"(mode={CONFIG['partition_mode']}, {CONFIG['n_rows']}x{CONFIG['n_cols']}, "
-        f"bins={CONFIG['hist_bins']})..."
-    )
-
-    def extract_subset(items: list[dict]) -> tuple[np.ndarray, list[str], list[str]]:
-        feats = []
-        labels = []
-        sources = []
+    def load_tensors(items: list[dict]):
+        strips, masks, labels, sources = [], [], [], []
         for item in items:
             data = np.load(item["tensor_path"])
-            iris_norm = data["iris_norm"]
-            mask = data["mask"]
-
-            vec, _ = extract_partitioned_lbp(
-                iris_norm=iris_norm,
-                valid_mask=mask,
-                mode=CONFIG["partition_mode"],
-                n_rows=CONFIG["n_rows"],
-                n_cols=CONFIG["n_cols"],
-                bins=CONFIG["hist_bins"],
-            )
-            feats.append(vec)
+            strips.append(data["iris_norm"])
+            masks.append(data["mask"])
             labels.append(item["class_id"])
             sources.append(item["source_image"])
-        return np.vstack(feats), labels, sources
+        return strips, masks, labels, sources
 
-    gallery_feats, gallery_labels, gallery_sources = extract_subset(gallery_items)
-    probe_feats, probe_labels, probe_sources = extract_subset(probe_items)
+    print("[1/4] Caricamento tensori normalizzati...")
+    g_strips, g_masks, gallery_labels, gallery_sources = load_tensors(gallery_items)
+    p_strips, p_masks, probe_labels, probe_sources = load_tensors(probe_items)
 
-    print(
-        f"      Gallery: {gallery_feats.shape[0]} template x {gallery_feats.shape[1]} feature\n"
-        f"      Probe:   {probe_feats.shape[0]} query    x {probe_feats.shape[1]} feature"
-    )
-
-    # Filtro di sicurezza Closed-Set: verifichiamo che ogni probe abbia almeno
-    # un template corrispondente nella Gallery sopravvissuta allo Step 1
     gallery_label_set = set(gallery_labels)
     valid_probe_idx = [i for i, lbl in enumerate(probe_labels) if lbl in gallery_label_set]
-    dropped_probes = len(probe_labels) - len(valid_probe_idx)
-    if dropped_probes > 0:
-        print(
-            f"      [NOTA] Esclusi {dropped_probes} probe la cui classe non ha più "
-            "template in Gallery dopo i fallimenti di segmentazione dello Step 1."
-        )
-        probe_feats = probe_feats[valid_probe_idx]
+    if len(valid_probe_idx) < len(probe_labels):
+        dropped = len(probe_labels) - len(valid_probe_idx)
+        print(f"      [NOTA] Esclusi {dropped} probe senza template in Gallery.")
+        p_strips = [p_strips[i] for i in valid_probe_idx]
+        p_masks = [p_masks[i] for i in valid_probe_idx]
         probe_labels = [probe_labels[i] for i in valid_probe_idx]
         probe_sources = [probe_sources[i] for i in valid_probe_idx]
 
-    print("[2/3] Calcolo della matrice delle distanze Chi-quadro (Probe vs Gallery)...")
-    dist_matrix = compute_chi_square_distance_matrix(probe_feats, gallery_feats)
+    print(f"      Gallery: {len(g_strips)} template | Probe: {len(p_strips)} query")
 
-    # Salvataggio della matrice delle distanze e delle etichette per lo Step 3
-    out_file = out_dir / "distance_matrix.npz"
-    np.savez_compressed(
-        out_file,
-        distance_matrix=dist_matrix,
-        probe_labels=np.array(probe_labels),
-        gallery_labels=np.array(gallery_labels),
-        probe_sources=np.array(probe_sources),
-        gallery_sources=np.array(gallery_sources),
+    def save_dm(filename: str, dist_matrix: np.ndarray, method_name: str):
+        out_file = out_dir / filename
+        np.savez_compressed(
+            out_file,
+            distance_matrix=dist_matrix,
+            probe_labels=np.array(probe_labels),
+            gallery_labels=np.array(gallery_labels),
+            probe_sources=np.array(probe_sources),
+            gallery_sources=np.array(gallery_sources),
+            method_name=np.array(method_name),
+        )
+        rr, corr = _rank1_preview(dist_matrix, probe_labels, gallery_labels)
+        print(f"      -> {method_name}: Rank-1 = {rr:.2f}% ({corr}/{len(probe_labels)}) | salvato in {out_file}")
+
+    # 1. Partitioned LBP Grid (pesato)
+    print(f"[2/4] Estrazione Partitioned LBP (grid {CONFIG['n_rows']}x{CONFIG['n_cols']}, pesato)...")
+    g_lbp, g_w = zip(*[
+        extract_partitioned_lbp(s, m, "grid", CONFIG["n_rows"], CONFIG["n_cols"], CONFIG["hist_bins"])
+        for s, m in zip(g_strips, g_masks)
+    ])
+    p_lbp, p_w = zip(*[
+        extract_partitioned_lbp(s, m, "grid", CONFIG["n_rows"], CONFIG["n_cols"], CONFIG["hist_bins"])
+        for s, m in zip(p_strips, p_masks)
+    ])
+    dm_lbp_grid = compute_weighted_chi_square_distance_matrix(
+        np.stack(p_lbp), np.stack(p_w),
+        np.stack(g_lbp), np.stack(g_w),
+        min_valid_ratio=CONFIG["min_block_valid_ratio"],
     )
+    save_dm("distance_matrix_lbp_grid.npz", dm_lbp_grid, f"Partitioned LBP Grid ({CONFIG['n_rows']}x{CONFIG['n_cols']})")
 
-    # Calcolo rapido del Rank-1 Recognition Rate (anteprima prima dello Step 3 completo)
-    nearest_idx = np.argmin(dist_matrix, axis=1)
-    correct_rank1 = sum(
-        1 for p_i, g_i in enumerate(nearest_idx)
-        if probe_labels[p_i] == gallery_labels[g_i]
+    # 2. Partitioned LBP Horizontal (pesato, per confronto su curva CMC)
+    print(f"[3/4] Estrazione Partitioned LBP (horizontal {CONFIG['n_rows']}x1, pesato)...")
+    gh_lbp, gh_w = zip(*[
+        extract_partitioned_lbp(s, m, "horizontal", CONFIG["n_rows"], 1, CONFIG["hist_bins"])
+        for s, m in zip(g_strips, g_masks)
+    ])
+    ph_lbp, ph_w = zip(*[
+        extract_partitioned_lbp(s, m, "horizontal", CONFIG["n_rows"], 1, CONFIG["hist_bins"])
+        for s, m in zip(p_strips, p_masks)
+    ])
+    dm_lbp_horiz = compute_weighted_chi_square_distance_matrix(
+        np.stack(ph_lbp), np.stack(ph_w),
+        np.stack(gh_lbp), np.stack(gh_w),
+        min_valid_ratio=CONFIG["min_block_valid_ratio"],
     )
-    rr_rank1 = (correct_rank1 / len(probe_labels)) * 100.0 if probe_labels else 0.0
+    save_dm("distance_matrix_lbp_horizontal.npz", dm_lbp_horiz, f"Partitioned LBP Horizontal ({CONFIG['n_rows']}x1)")
 
-    print("[3/3] Completato!")
-    print(f"      Matrice distanze salvata in: {out_file} (shape: {dist_matrix.shape})")
-    print(f"      Anteprima Rank-1 Recognition Rate (Closed-Set): {rr_rank1:.2f}% ({correct_rank1}/{len(probe_labels)})")
+    # 3. 1D Log-Gabor IrisCode + Fractional Hamming Distance
+    print("[4/4] Estrazione 1D Log-Gabor IrisCode + Fractional Hamming Distance...")
+    g_codes, g_cmasks = zip(*[
+        extract_log_gabor_iriscode(
+            s, m,
+            row_step=CONFIG["gabor_row_step"],
+            col_step=CONFIG["gabor_col_step"],
+            wavelength=CONFIG["gabor_wavelength"],
+            sigma_on_f=CONFIG["gabor_sigma_on_f"],
+        )
+        for s, m in zip(g_strips, g_masks)
+    ])
+    p_codes, p_cmasks = zip(*[
+        extract_log_gabor_iriscode(
+            s, m,
+            row_step=CONFIG["gabor_row_step"],
+            col_step=CONFIG["gabor_col_step"],
+            wavelength=CONFIG["gabor_wavelength"],
+            sigma_on_f=CONFIG["gabor_sigma_on_f"],
+        )
+        for s, m in zip(p_strips, p_masks)
+    ])
+    dm_gabor = compute_masked_hamming_distance_matrix(
+        np.stack(p_codes), np.stack(p_cmasks),
+        np.stack(g_codes), np.stack(g_cmasks),
+        max_shift=CONFIG["gabor_max_shift"],
+    )
+    save_dm("distance_matrix_gabor.npz", dm_gabor, "1D Log-Gabor (Hamming)")
+    save_dm("distance_matrix.npz", dm_gabor, "1D Log-Gabor (Hamming)")
 
 
 if __name__ == "__main__":

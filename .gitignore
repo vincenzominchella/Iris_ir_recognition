@@ -1,0 +1,18 @@
+# Python environments & cache
+.venv/
+.venv_*/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS & Office temporary files
+.DS_Store
+Thumbs.db
+~$*.docx
+~$*.xlsx
+~$*.pptx
+
+# IDE
+.vscode/
+.idea/

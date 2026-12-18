@@ -13,7 +13,7 @@ from scipy.ndimage import map_coordinates
 # ==============================================================================
 CONFIG = {
     # Percorso alla cartella contenente le immagini estratte di CASIA-Iris-Interval
-    "dataset_dir": "data/casia_iris_interval",
+    "dataset_dir": "data/CASIA-Iris-Interval",
     # Cartella di output dove salveremo manifest JSON, tensori normalizzati e immagini di debug
     "output_dir": "output_step1",
     # Numero di immagini per ciascun occhio da inserire nella GALLERY (enrollment).
@@ -89,7 +89,7 @@ def build_closed_set_split(dataset_dir: str, gallery_per_class: int, min_samples
     class_to_files = {}
     for img_path in all_images:
         class_id = parse_casia_identity(img_path)
-        class_to_files.setdefault(class_id, []).append(str(img_path))
+        class_to_files.setdefault(class_id, []).append(img_path.as_posix())
 
     gallery = []
     probe = []
@@ -161,6 +161,95 @@ def posterize_image(gray_img: np.ndarray, levels: int = 6) -> np.ndarray:
     return posterized
 
 
+def detect_limbus_daugman(clean_img: np.ndarray, xp: float, yp: float, rp: float) -> tuple[float, float, float] | None:
+    """
+    Localizza il limbus (contorno esterno iride-sclera) tramite operatore
+    integro-differenziale di Daugman ristretto ai settori laterali
+    ([-30°, +30°] e [150°, 210°]) per evitare le occlusioni di palpebre e ciglia.
+    """
+    h, w = clean_img.shape
+    med = cv2.medianBlur(clean_img, 5)
+    blur = cv2.GaussianBlur(med.astype(np.float32), (0, 0), sigmaX=2.2)
+
+    a1 = np.deg2rad(np.linspace(-30.0, 30.0, 25))
+    a2 = np.deg2rad(np.linspace(150.0, 210.0, 25))
+    angles = np.concatenate([a1, a2])
+    cos_a = np.cos(angles)[None, None, :]
+    sin_a = np.sin(angles)[None, None, :]
+
+    r_min = max(int(round(rp * 1.45)), int(min(h, w) * 0.22))
+    r_max = min(int(round(rp * 3.80)), int(min(h, w) * 0.49))
+    if r_min + 6 >= r_max:
+        return None
+
+    radii = np.arange(r_min, r_max + 1, 2, dtype=np.float32)
+
+    # Ricerca coarse attorno al centro pupillare
+    dxs = np.arange(-10, 11, 2, dtype=np.float32)
+    dys = np.arange(-8, 9, 2, dtype=np.float32)
+    gx, gy = np.meshgrid(xp + dxs, yp + dys)
+    cx = gx.ravel()[:, None, None]
+    cy = gy.ravel()[:, None, None]
+
+    rr = radii[None, :, None]
+    xs = np.rint(cx + rr * cos_a).astype(np.int32)
+    ys = np.rint(cy + rr * sin_a).astype(np.int32)
+
+    in_bounds = (xs >= 0) & (xs < w) & (ys >= 0) & (ys < h)
+    vals = blur[np.clip(ys, 0, h - 1), np.clip(xs, 0, w - 1)]
+    counts = np.sum(in_bounds, axis=2)
+    valid_r = counts >= (len(angles) * 0.45)
+    means = np.where(valid_r, np.sum(vals * in_bounds, axis=2) / np.maximum(counts, 1), np.nan)
+
+    # Derivata radiale firmata verso l'esterno (iride -> sclera chiara)
+    diff = means[:, 2:] - means[:, :-2]
+    if diff.shape[1] >= 3:
+        diff_s = 0.25 * diff[:, :-2] + 0.5 * diff[:, 1:-1] + 0.25 * diff[:, 2:]
+        r_candidates = radii[2:-2]
+    else:
+        diff_s = diff
+        r_candidates = radii[1:-1]
+
+    c_dist = np.hypot(cx.ravel()[:, None] - xp, cy.ravel()[:, None] - yp)
+    geom_ok = (c_dist + rp + 4.0) < r_candidates[None, :]
+    score = np.where(np.isfinite(diff_s) & geom_ok, diff_s, -1e9)
+
+    best_idx = np.unravel_index(np.argmax(score), score.shape)
+    if score[best_idx] <= 1.0:
+        return None
+
+    bx = float(cx.ravel()[best_idx[0]])
+    by = float(cy.ravel()[best_idx[0]])
+    br = float(r_candidates[best_idx[1]])
+
+    # Raffinamento fine a passo 1 px
+    f_dxs = np.arange(-2, 3, 1, dtype=np.float32)
+    f_dys = np.arange(-2, 3, 1, dtype=np.float32)
+    fgx, fgy = np.meshgrid(bx + f_dxs, by + f_dys)
+    fcx = fgx.ravel()[:, None, None]
+    fcy = fgy.ravel()[:, None, None]
+    fr_min = max(int(rp + 10), int(br - 6))
+    fr_max = min(int(min(h, w) * 0.50), int(br + 6))
+    fradii = np.arange(fr_min, fr_max + 1, 1, dtype=np.float32)
+    frr = fradii[None, :, None]
+
+    fxs = np.rint(fcx + frr * cos_a).astype(np.int32)
+    fys = np.rint(fcy + frr * sin_a).astype(np.int32)
+    fib = (fxs >= 0) & (fxs < w) & (fys >= 0) & (fys < h)
+    fvals = blur[np.clip(fys, 0, h - 1), np.clip(fxs, 0, w - 1)]
+    fcnt = np.sum(fib, axis=2)
+    fmeans = np.where(fcnt >= (len(angles) * 0.45), np.sum(fvals * fib, axis=2) / np.maximum(fcnt, 1), np.nan)
+    fdiff = fmeans[:, 4:] - fmeans[:, :-4]
+    fr_cand = fradii[2:-2]
+    fc_dist = np.hypot(fcx.ravel()[:, None] - xp, fcy.ravel()[:, None] - yp)
+    fgeom_ok = (fc_dist + rp + 4.0) < fr_cand[None, :]
+    fscore = np.where(np.isfinite(fdiff) & fgeom_ok, fdiff, -1e9)
+    fbest = np.unravel_index(np.argmax(fscore), fscore.shape)
+    if fscore[fbest] <= 1.0:
+        return bx, by, br
+    return float(fcx.ravel()[fbest[0]]), float(fcy.ravel()[fbest[0]]), float(fr_cand[fbest[1]])
+
+
 def segment_iris(gray_img: np.ndarray, use_posterization: bool = True) -> dict:
     """
     Localizza i due contorni circolari dell'occhio:
@@ -178,9 +267,6 @@ def segment_iris(gray_img: np.ndarray, use_posterization: bool = True) -> dict:
     # Step 3.2: Filtro mediano per eliminare il rumore impulsivo (ciglia sottili)
     # preservando i bordi netti a gradino
     denoised = cv2.medianBlur(clean_img, 7)
-
-    # Opzionale: posterizzazione ISIS per semplificare le regioni omogenee
-    proc_img = posterize_image(denoised, levels=8) if use_posterization else denoised
 
     # --------------------------------------------------------------------------
     # FASE A: LOCALIZZAZIONE DELLA PUPILLA (Cerchio interno)
@@ -227,47 +313,15 @@ def segment_iris(gray_img: np.ndarray, use_posterization: bool = True) -> dict:
     # --------------------------------------------------------------------------
     # FASE B: LOCALIZZAZIONE DEL LIMBUS / IRIDE ESTERNA (Cerchio esterno)
     # --------------------------------------------------------------------------
-    # Il contrasto tra iride e sclera è più debole rispetto a quello della pupilla
-    # e i bordi superiore/inferiore sono spesso coperti dalle palpebre.
-    # Applichiamo un filtro bilaterale per preservare il gradiente del limbus
-    # levigando al contempo la texture trabecolare interna dell'iride.
-    iris_smooth = cv2.bilateralFilter(proc_img, d=9, sigmaColor=50, sigmaSpace=50)
+    limbus_input = posterize_image(clean_img, levels=8) if use_posterization else clean_img
+    limbus = detect_limbus_daugman(limbus_input, xp, yp, rp)
+    if limbus is None and use_posterization:
+        limbus = detect_limbus_daugman(clean_img, xp, yp, rp)
 
-    # Vincoli fisiologici sul raggio dell'iride rispetto al raggio pupillare rilevato
-    min_iris_r = max(int(rp * 1.55), int(min(h, w) * 0.22))
-    max_iris_r = min(int(rp * 4.20), int(min(h, w) * 0.48))
+    if limbus is None:
+        return {"success": False, "reason": "Limbus non rilevato da operatore Daugman laterale"}
 
-    if min_iris_r >= max_iris_r:
-        return {"success": False, "reason": "Vincoli raggio iride incoerenti"}
-
-    iris_circles = cv2.HoughCircles(
-        iris_smooth,
-        cv2.HOUGH_GRADIENT,
-        dp=1.2,
-        minDist=w // 2,
-        param1=70,
-        param2=22,
-        minRadius=min_iris_r,
-        maxRadius=max_iris_r,
-    )
-
-    if iris_circles is None:
-        return {"success": False, "reason": "Limbus non rilevato da HoughCircles"}
-
-    # Filtriamo i cerchi candidati dell'iride imponendo che il centro dell'iride
-    # non disti più di 18 pixel dal centro della pupilla (i due cerchi non sono
-    # perfettamente concentrici, ma il loro scostamento fisiologico è limitato)
-    valid_iris = [
-        c for c in iris_circles[0]
-        if np.hypot(c[0] - xp, c[1] - yp) <= 18.0 and c[2] > (rp + 14.0)
-    ]
-
-    if not valid_iris:
-        return {"success": False, "reason": "Nessun cerchio limbus coerente con la pupilla"}
-
-    # Scegliamo il candidato con centro più vicino a quello della pupilla
-    best_iris = min(valid_iris, key=lambda c: np.hypot(c[0] - xp, c[1] - yp))
-    xi, yi, ri = float(best_iris[0]), float(best_iris[1]), float(best_iris[2])
+    xi, yi, ri = limbus
 
     # Controllo geometrico finale: la pupilla deve trovarsi interamente dentro l'iride
     center_dist = np.hypot(xi - xp, yi - yp)
@@ -466,43 +520,53 @@ def run_pipeline():
     debug_dir.mkdir(parents=True, exist_ok=True)
     tensors_dir.mkdir(parents=True, exist_ok=True)
 
+    # Pulizia vecchi tensori / debug per evitare file residui tra esecuzioni
+    for old_npz in tensors_dir.glob("*.npz"):
+        old_npz.unlink()
+    for old_png in debug_dir.glob("*.png"):
+        old_png.unlink()
+
     print("[1/3] Indicizzazione dataset CASIA e creazione split Closed-Set (Gallery/Probe)...")
     split = build_closed_set_split(
-        dataset_dir="data/CASIA-Iris-Interval",
+        dataset_dir=CONFIG["dataset_dir"],
         gallery_per_class=CONFIG["gallery_samples_per_class"],
         min_samples=CONFIG["min_samples_per_class"],
         seed=CONFIG["random_seed"],
     )
     print(
-        f"      Classi (occhi) attive: {split['total_classes']} | "
+        f"      Classi (occhi) attive: {split['total_classes']} (scartate <{CONFIG['min_samples_per_class']} img: {split['skipped_classes']}) | "
         f"Gallery: {split['gallery_count']} img | Probe: {split['probe_count']} img"
     )
 
-    # Elaboriamo sia Gallery che Probe salvando i tensori pronti per la Feature Extraction
-    processed_manifest = {"gallery": [], "probe": []}
-    stats = {"total": 0, "success": 0, "failed": 0, "failure_reasons": {}}
+    # Elaboriamo Gallery (FTE) e Probe (FTA) mantenendo statistiche separate
+    segmented_by_class = {}
+    subset_stats = {
+        "gallery": {"total": 0, "success": 0, "failed": 0, "failure_reasons": {}},
+        "probe": {"total": 0, "success": 0, "failed": 0, "failure_reasons": {}},
+    }
     debug_saved = 0
 
     print("[2/3] Esecuzione Segmentazione + Normalizzazione Rubber Sheet...")
     for subset_name in ["gallery", "probe"]:
-        for idx, item in enumerate(split[subset_name]):
-            stats["total"] += 1
+        st = subset_stats[subset_name]
+        for item in split[subset_name]:
+            st["total"] += 1
             img_path = Path(item["image_path"])
             class_id = item["class_id"]
 
             gray = cv2.imread(str(img_path), cv2.IMREAD_GRAYSCALE)
             if gray is None:
-                stats["failed"] += 1
-                stats["failure_reasons"]["Errore lettura file"] = (
-                    stats["failure_reasons"].get("Errore lettura file", 0) + 1
+                st["failed"] += 1
+                st["failure_reasons"]["Errore lettura file"] = (
+                    st["failure_reasons"].get("Errore lettura file", 0) + 1
                 )
                 continue
 
             seg = segment_iris(gray, use_posterization=CONFIG["use_isis_posterization"])
             if not seg["success"]:
-                stats["failed"] += 1
+                st["failed"] += 1
                 reason = seg["reason"]
-                stats["failure_reasons"][reason] = stats["failure_reasons"].get(reason, 0) + 1
+                st["failure_reasons"][reason] = st["failure_reasons"].get(reason, 0) + 1
                 continue
 
             norm_strip, valid_mask = normalize_iris_rubber_sheet(
@@ -513,39 +577,110 @@ def run_pipeline():
                 norm_h=CONFIG["norm_height"],
                 norm_w=CONFIG["norm_width"],
             )
+            st["success"] += 1
 
-            # Salviamo la striscia normalizzata e la relativa maschera di occlusione in formato .npz
-            tensor_filename = f"{subset_name}_{class_id}_{img_path.stem}.npz"
-            tensor_path = tensors_dir / tensor_filename
-            np.savez_compressed(tensor_path, iris_norm=norm_strip, mask=valid_mask)
-
-            processed_manifest[subset_name].append({
+            segmented_by_class.setdefault(class_id, []).append({
+                "initial_subset": subset_name,
                 "class_id": class_id,
-                "source_image": str(img_path),
-                "tensor_path": str(tensor_path),
+                "source_image": img_path.as_posix(),
+                "img_stem": img_path.stem,
+                "norm_strip": norm_strip,
+                "valid_mask": valid_mask,
                 "pupil": seg["pupil"],
                 "iris": seg["iris"],
+                "gray": gray,
             })
-            stats["success"] += 1
 
-            # Salviamo alcune immagini di debug per ispezione visiva
-            if debug_saved < CONFIG["num_debug_images"]:
-                dbg_path = debug_dir / f"debug_{debug_saved:02d}_{class_id}_{img_path.stem}.png"
-                save_debug_visualization(
-                    gray, seg["pupil"], seg["iris"], norm_strip, valid_mask, dbg_path
-                )
-                debug_saved += 1
+    # Riparazione deterministica Closed-Set post-segmentazione:
+    # garantisce che ogni classe attiva abbia esattamente gallery_samples_per_class
+    # template validi in Gallery e almeno 1 Probe valido (nessun probe perso a valle).
+    gallery_target = CONFIG["gallery_samples_per_class"]
+    min_valid_samples = CONFIG["min_samples_per_class"]
+    processed_manifest = {"gallery": [], "probe": []}
+    repaired_classes = 0
+    dropped_post_seg_classes = 0
 
-    # Salviamo il manifest finale con tutti i metadati e il tasso di fallimento (FTE/FTA)
-    fte_rate = (stats["failed"] / stats["total"]) * 100.0 if stats["total"] > 0 else 0.0
+    for class_id in sorted(segmented_by_class.keys()):
+        samples = segmented_by_class[class_id]
+        if len(samples) < min_valid_samples:
+            dropped_post_seg_classes += 1
+            continue
+
+        g_samples = [s for s in samples if s["initial_subset"] == "gallery"]
+        p_samples = [s for s in samples if s["initial_subset"] == "probe"]
+
+        if len(g_samples) < gallery_target:
+            needed = gallery_target - len(g_samples)
+            g_samples.extend(p_samples[:needed])
+            p_samples = p_samples[needed:]
+            repaired_classes += 1
+
+        for final_subset, group in [("gallery", g_samples), ("probe", p_samples)]:
+            for rec in group:
+                tensor_filename = f"{final_subset}_{class_id}_{rec['img_stem']}.npz"
+                tensor_path = tensors_dir / tensor_filename
+                np.savez_compressed(tensor_path, iris_norm=rec["norm_strip"], mask=rec["valid_mask"])
+
+                processed_manifest[final_subset].append({
+                    "class_id": class_id,
+                    "source_image": rec["source_image"],
+                    "tensor_path": tensor_path.as_posix(),
+                    "pupil": rec["pupil"],
+                    "iris": rec["iris"],
+                })
+
+                if debug_saved < CONFIG["num_debug_images"]:
+                    dbg_path = debug_dir / f"debug_{debug_saved:02d}_{class_id}_{rec['img_stem']}.png"
+                    save_debug_visualization(
+                        rec["gray"], rec["pupil"], rec["iris"],
+                        rec["norm_strip"], rec["valid_mask"], dbg_path,
+                    )
+                    debug_saved += 1
+
+    # Metriche separate FTE (Gallery / Enrollment) e FTA (Probe / Acquisition)
+    g_st, p_st = subset_stats["gallery"], subset_stats["probe"]
+    total_processed = g_st["total"] + p_st["total"]
+    total_success = g_st["success"] + p_st["success"]
+    total_failed = g_st["failed"] + p_st["failed"]
+
+    fte_rate = (g_st["failed"] / g_st["total"]) * 100.0 if g_st["total"] > 0 else 0.0
+    fta_rate = (p_st["failed"] / p_st["total"]) * 100.0 if p_st["total"] > 0 else 0.0
+    overall_fail_rate = (total_failed / total_processed) * 100.0 if total_processed > 0 else 0.0
+
+    combined_reasons = {}
+    for src in (g_st["failure_reasons"], p_st["failure_reasons"]):
+        for k, v in src.items():
+            combined_reasons[k] = combined_reasons.get(k, 0) + v
+
     summary = {
         "config": CONFIG,
         "statistics": {
-            "total_processed": stats["total"],
-            "successful_segmentations": stats["success"],
-            "failed_segmentations": stats["failed"],
-            "failure_rate_percent": round(fte_rate, 2),
-            "failure_breakdown": stats["failure_reasons"],
+            "total_processed": total_processed,
+            "successful_segmentations": total_success,
+            "failed_segmentations": total_failed,
+            "failure_rate_percent": round(overall_fail_rate, 2),
+            "fte_gallery": {
+                "total": g_st["total"],
+                "success": g_st["success"],
+                "failed": g_st["failed"],
+                "fte_percent": round(fte_rate, 2),
+                "failure_breakdown": g_st["failure_reasons"],
+            },
+            "fta_probe": {
+                "total": p_st["total"],
+                "success": p_st["success"],
+                "failed": p_st["failed"],
+                "fta_percent": round(fta_rate, 2),
+                "failure_breakdown": p_st["failure_reasons"],
+            },
+            "closed_set_post_seg": {
+                "active_classes": len({x["class_id"] for x in processed_manifest["gallery"]}),
+                "repaired_classes_from_probe": repaired_classes,
+                "dropped_classes_insufficient_valid": dropped_post_seg_classes,
+                "final_gallery_count": len(processed_manifest["gallery"]),
+                "final_probe_count": len(processed_manifest["probe"]),
+            },
+            "failure_breakdown": combined_reasons,
         },
         "data": processed_manifest,
     }
@@ -555,7 +690,13 @@ def run_pipeline():
         json.dump(summary, f, indent=2)
 
     print("[3/3] Completato!")
-    print(f"      Segmentazioni riuscite: {stats['success']}/{stats['total']} (Failure rate: {fte_rate:.2f}%)")
+    print(f"      Segmentazioni riuscite: {total_success}/{total_processed} (Failure totale: {overall_fail_rate:.2f}%)")
+    print(f"      FTE (Gallery):          {fte_rate:.2f}% ({g_st['failed']}/{g_st['total']})")
+    print(f"      FTA (Probe):            {fta_rate:.2f}% ({p_st['failed']}/{p_st['total']})")
+    print(
+        f"      Closed-Set finale:      {summary['statistics']['closed_set_post_seg']['active_classes']} classi | "
+        f"Gallery: {len(processed_manifest['gallery'])} | Probe: {len(processed_manifest['probe'])}"
+    )
     print(f"      Manifest salvato in:    {manifest_path}")
     print(f"      Immagini di debug in:   {debug_dir}")
 
