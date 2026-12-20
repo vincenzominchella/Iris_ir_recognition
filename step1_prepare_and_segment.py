@@ -422,56 +422,76 @@ def normalize_iris_rubber_sheet(
     # 5.2 Pixel fuori dai bordi dell'immagine originale
     out_of_bounds = (x_grid < 0) | (x_grid >= img_w) | (y_grid < 0) | (y_grid >= img_h)
 
-    # 5.3 Stima robusta della luminosità dell'iride pulita usando la fascia interna
-    #     vicino alla pupilla (r ∈ [8%, 35%]), quasi mai coperta dalle palpebre
-    r_start, r_end = int(norm_h * 0.08), int(norm_h * 0.35)
-    safe_band = normalized_strip[r_start:r_end, :]
-    safe_valid = safe_band[~(refl_polar[r_start:r_end, :] | out_of_bounds[r_start:r_end, :])]
+    # 5.3 Stima robusta della luminosità dell'iride usando i settori laterali
+    #     (attorno a 0° e 180°, r ∈ [10%, 70%]), quasi mai coperti da palpebre/ciglia.
+    strip_f = normalized_strip.astype(np.float32)
+    r0, r1 = int(norm_h * 0.10), int(norm_h * 0.70)
+    cols = np.arange(norm_w)
+    lat_cols = (cols < int(norm_w * 0.12)) | (cols >= int(norm_w * 0.88)) | (
+        (cols >= int(norm_w * 0.38)) & (cols < int(norm_w * 0.62))
+    )
+    valid_ref = ~(refl_polar | out_of_bounds)
+    ref_mask = np.zeros_like(valid_ref, dtype=bool)
+    ref_mask[r0:r1, lat_cols] = True
+    ref_mask &= valid_ref
+    ref_pixels = strip_f[ref_mask]
 
-    if safe_valid.size > 0:
-        iris_median = float(np.median(safe_valid))
-        iris_mad = float(np.median(np.abs(safe_valid.astype(np.float32) - iris_median)))
-        sigma_rob = float(np.clip(1.4826 * iris_mad, 8.0, 22.0))
+    if ref_pixels.size < 100:
+        ref_pixels = strip_f[valid_ref]
+
+    if ref_pixels.size > 0:
+        iris_median = float(np.median(ref_pixels))
+        iris_mad = float(np.median(np.abs(ref_pixels - iris_median)))
+        sigma_rob = float(np.clip(1.4826 * iris_mad, 6.0, 20.0))
     else:
-        iris_median = float(np.median(normalized_strip))
-        sigma_rob = 15.0
+        iris_median = float(np.median(strip_f))
+        sigma_rob = 12.0
 
-    # Ciglia scure (molto più scure della mediana dell'iride)
-    dark_eyelashes = normalized_strip < (iris_median - 2.2 * sigma_rob)
+    # Soglie adattive selettive rispetto al tessuto irideo pulito
+    bright_thresh = min(iris_median + max(3.2 * sigma_rob, 26.0), 224.0)
+    dark_thresh = max(iris_median - max(3.0 * sigma_rob, 24.0), 20.0)
 
-    # Pelle della palpebra / sclera chiara (più chiara del tessuto irideo in NIR)
-    bright_eyelid = normalized_strip > min(iris_median + 2.2 * sigma_rob, 230.0)
-
-    # 5.4 Fusione morfologica (ciglia + pelle palpebra) e riempimento pieno fino al fondo (r = 1)
-    raw_occlusion = (dark_eyelashes | bright_eyelid | out_of_bounds).astype(np.uint8)
-
-    # Rimuove puntini isolati di texture iridea
+    # 5.4 Palpebra/sclera chiara con wrap circolare lungo theta (senza riempimento
+    #     verticale incontrollato che può oscurare intere colonne fino a r = 0)
+    pad = 6
+    bright_raw = (strip_f > bright_thresh).astype(np.uint8)
     k_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-    clean_occlusion = cv2.morphologyEx(raw_occlusion, cv2.MORPH_OPEN, k_open)
+    k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
 
-    # Chiude gli spazi vuoti tra le singole ciglia fondendole con la palpebra
-    k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
-    closed_occlusion = cv2.morphologyEx(clean_occlusion, cv2.MORPH_CLOSE, k_close)
+    b_pad = np.pad(bright_raw, ((0, 0), (pad, pad)), mode="wrap")
+    b_pad = cv2.morphologyEx(b_pad, cv2.MORPH_OPEN, k_open)
+    b_pad = cv2.morphologyEx(b_pad, cv2.MORPH_CLOSE, k_close)
+    bright_clean = b_pad[:, pad:-pad]
 
-    # Trova le regioni occluse che toccano il bordo inferiore (limbus) e le riempie
-    # completamente verso il basso per non lasciare "buchi" di palpebra dentro la maschera
-    num_labels, labels = cv2.connectedComponents(closed_occlusion)
-    filled_eyelids = np.zeros_like(closed_occlusion, dtype=bool)
-    bottom_labels = set(np.unique(labels[-3:, :])) - {0}
+    # Riempie solo i piccoli buchi interni alle regioni chiare della palpebra,
+    # lasciando intatto tutto lo sfondo connesso al bordo pupillare (r = 0)
+    inv = (bright_clean == 0).astype(np.uint8)
+    _, inv_lbl = cv2.connectedComponents(inv)
+    top_bg_labels = set(np.unique(inv_lbl[:2, :])) - {0}
+    internal_holes = (inv > 0) & (~np.isin(inv_lbl, list(top_bg_labels)))
+    eyelid_mask = (bright_clean > 0) | internal_holes
 
-    for lbl in bottom_labels:
-        comp_mask = (labels == lbl)
-        if np.sum(comp_mask) < 30:
-            continue
-        cols_with_comp = np.where(np.any(comp_mask, axis=0))[0]
-        for col in cols_with_comp:
-            top_row = int(np.argmax(comp_mask[:, col]))
-            filled_eyelids[top_row:, col] = True
+    # Mantiene solo regioni chiare connesse al bordo esterno (limbus, ultime 3 righe);
+    # eventuali riflessi speculari interni sono già coperti da refl_polar
+    n_ey, ey_lbl, ey_stats, _ = cv2.connectedComponentsWithStats(eyelid_mask.astype(np.uint8))
+    touch_bottom = set(np.unique(ey_lbl[-3:, :])) - {0}
+    eyelid_clean = np.zeros_like(eyelid_mask, dtype=bool)
+    for lbl in range(1, n_ey):
+        if lbl in touch_bottom and ey_stats[lbl, cv2.CC_STAT_AREA] >= 25:
+            eyelid_clean |= (ey_lbl == lbl)
+
+    # 5.5 Ciglia scure: rilevamento diretto + piccola dilatazione 3x3 (wrap circolare),
+    #     preservando il tessuto irideo pulito visibile tra una ciglia e l'altra
+    dark_raw = (strip_f < dark_thresh).astype(np.uint8)
+    d_pad = np.pad(dark_raw, ((0, 0), (pad, pad)), mode="wrap")
+    d_pad = cv2.morphologyEx(d_pad, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    d_pad = cv2.dilate(d_pad, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=1)
+    eyelash_mask = (d_pad[:, pad:-pad] > 0)
 
     # Maschera binaria finale allineata alle slide:
     #   0 (NERO)   = ROI (tessuto irideo valido)
-    #   1 (BIANCO) = NON-ROI (palpebre piene, ciglia, riflessi, fuori bordo)
-    noise_mask = (filled_eyelids | (closed_occlusion > 0) | refl_polar | out_of_bounds).astype(np.uint8)
+    #   1 (BIANCO) = NON-ROI (palpebre, ciglia, riflessi, fuori bordo)
+    noise_mask = (eyelid_clean | eyelash_mask | refl_polar | out_of_bounds).astype(np.uint8)
 
     return normalized_enhanced, noise_mask
 

@@ -15,8 +15,10 @@ CONFIG = {
     "output_dir": "output_step3",
     "cmc_plot_max_rank": 30,
     "candidate_files": [
+        "distance_matrix_gabor_multiscale.npz",
         "distance_matrix_gabor.npz",
         "distance_matrix_lbp_grid.npz",
+        "distance_matrix_lbp_vertical.npz",
         "distance_matrix_lbp_horizontal.npz",
     ],
 }

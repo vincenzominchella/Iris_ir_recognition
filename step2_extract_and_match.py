@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import cv2
 import numpy as np
 
 
@@ -14,15 +15,20 @@ CONFIG = {
     "n_rows": 4,
     "n_cols": 16,
     "hist_bins": 32,
-    # Soglia minima di pixel ROI validi in un blocco (sotto questa soglia il blocco
-    # viene considerato occluso e pesato a 0 nel matching Chi-quadro)
     "min_block_valid_ratio": 0.20,
-    # Configurazione 1D Log-Gabor IrisCode (Daugman/Masek)
-    "gabor_row_step": 4,      # 64 / 4 = 16 bande radiali
-    "gabor_col_step": 2,      # 256 / 2 = 128 campioni angolari -> 4096 bit
+    # Configurazione 1D Log-Gabor Baseline (singola scala)
+    "gabor_row_step": 4,
+    "gabor_col_step": 2,
     "gabor_wavelength": 16.0,
     "gabor_sigma_on_f": 0.55,
-    "gabor_max_shift": 4,     # Compensazione rotazione +-4 step (+-5.6 gradi)
+    "gabor_max_shift": 4,
+    # Configurazione 1D Log-Gabor Multi-Scala Ottimizzato (smoothing radiale + 3 bande)
+    "ms_gabor_wavelengths": (12.0, 18.0, 24.0),
+    "ms_gabor_sigma_on_f": 0.50,
+    "ms_gabor_radial_sigma": 4.0,
+    "ms_gabor_row_step": 4,
+    "ms_gabor_col_step": 2,
+    "ms_gabor_max_shift": 6,
 }
 
 
@@ -31,16 +37,11 @@ CONFIG = {
 # ==============================================================================
 def compute_lbp_map(gray: np.ndarray) -> np.ndarray:
     """
-    Calcola la mappa LBP standard (8 vicini, raggio 1 pixel) in modo completamente
-    vettorializzato con NumPy.
-    Ogni pixel viene confrontato con i suoi 8 vicini in senso orario:
-    se vicino >= pixel centrale -> bit = 1, altrimenti 0.
-    Restituisce una matrice di interi in [0, 255] con stessa shape di gray.
+    Calcola la mappa LBP standard (8 vicini, raggio 1 pixel) vettorializzata in NumPy.
     """
     h, w = gray.shape
     center = gray[1:h-1, 1:w-1]
 
-    # Estrazione degli 8 vicini (pesi 1, 2, 4, 8, 16, 32, 64, 128)
     lbp = np.zeros((h - 2, w - 2), dtype=np.uint8)
     neighbors = [
         (gray[0:h-2, 0:w-2], 1),    # top-left
@@ -56,8 +57,7 @@ def compute_lbp_map(gray: np.ndarray) -> np.ndarray:
     for neighbor, weight in neighbors:
         lbp |= ((neighbor >= center).astype(np.uint8) * weight)
 
-    lbp_padded = np.pad(lbp, pad_width=1, mode="edge")
-    return lbp_padded
+    return np.pad(lbp, pad_width=1, mode="edge")
 
 
 # ==============================================================================
@@ -74,10 +74,6 @@ def extract_partitioned_lbp(
     """
     Divide la striscia normalizzata in blocchi/bande e calcola l'istogramma LBP
     normalizzato per ciascuna regione utilizzando SOLO i pixel validi (mask == 0).
-
-    Restituisce:
-      - block_histograms: matrice (n_blocks, bins) con l'istogramma di ciascun blocco
-      - block_valid_ratio: vettore (n_blocks,) con la frazione di pixel validi per blocco
     """
     lbp_map = compute_lbp_map(iris_norm)
     h, w = lbp_map.shape
@@ -86,7 +82,7 @@ def extract_partitioned_lbp(
         rows, cols = n_rows, 1
     elif mode == "vertical":
         rows, cols = 1, n_cols
-    else:  # "grid"
+    else:
         rows, cols = n_rows, n_cols
 
     row_edges = np.linspace(0, h, rows + 1, dtype=int)
@@ -101,7 +97,6 @@ def extract_partitioned_lbp(
             c0, c1 = col_edges[c_idx], col_edges[c_idx + 1]
 
             patch_lbp = lbp_map[r0:r1, c0:c1]
-            # Convenzione slide prof: 0 = ROI (pixel valido), 1 = Non-ROI (occlusione/rumore)
             patch_mask = (valid_mask[r0:r1, c0:c1] == 0)
 
             valid_pixels = patch_lbp[patch_mask]
@@ -131,7 +126,7 @@ def compute_weighted_chi_square_distance_matrix(
     """
     Calcola la matrice delle distanze Chi-quadro PESATA sui blocchi validi.
     I blocchi occlusi (valid_ratio < min_valid_ratio) ricevono peso 0 così da
-    non generare falsi match tra due iridi con palpebre chiuse nella stessa zona.
+    non generare falsi match tra iridi con palpebre chiuse nella stessa zona.
     """
     n_probe = probe_blocks.shape[0]
     n_gallery = gallery_blocks.shape[0]
@@ -143,8 +138,8 @@ def compute_weighted_chi_square_distance_matrix(
 
     for start in range(0, n_probe, batch_size):
         end = min(start + batch_size, n_probe)
-        p_b = probe_blocks[start:end, None, :, :]   # (B_sz, 1, N_blk, bins)
-        g_all = gallery_blocks[None, :, :, :]       # (1, N_gal, N_blk, bins)
+        p_b = probe_blocks[start:end, None, :, :]
+        g_all = gallery_blocks[None, :, :, :]
 
         chi_per_blk = np.sum(((p_b - g_all) ** 2) / (p_b + g_all + eps), axis=3)
         w_joint = pw_eff[start:end, None, :] * gw_eff[None, :, :]
@@ -160,7 +155,7 @@ def compute_weighted_chi_square_distance_matrix(
 
 
 # ==============================================================================
-# 4. ESTRAZIONE DEL CODICE: 1D LOG-GABOR IRISCODE + HAMMING DISTANCE MASCHERATA
+# 4. ESTRAZIONE DEL CODICE: 1D LOG-GABOR (SINGOLA E MULTI-SCALA) + HAMMING
 # ==============================================================================
 def extract_log_gabor_iriscode(
     iris_norm: np.ndarray,
@@ -171,34 +166,78 @@ def extract_log_gabor_iriscode(
     sigma_on_f: float = 0.55,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
-    Codifica l'iride normalizzata tramite filtro 1D Log-Gabor lungo l'asse angolare
-    (quantizzazione di fase in 2 bit per punto: Re >= 0, Im >= 0), producendo
-    IrisCode booleano e maschera di validità (mask == 0 -> True).
+    Codifica l'iride normalizzata tramite filtro 1D Log-Gabor a singola scala
+    (quantizzazione di fase in 2 bit: Re >= 0, Im >= 0).
     """
-    n_theta = iris_norm.shape[1]
-    freqs = np.fft.fftfreq(n_theta)
-    fo = 1.0 / wavelength
-    lg_filter = np.zeros(n_theta, dtype=np.float64)
-    pos = freqs > 0
-    lg_filter[pos] = np.exp(
-        -(np.log(freqs[pos] / fo) ** 2) / (2.0 * (np.log(sigma_on_f) ** 2))
+    return extract_multiscale_log_gabor_iriscode(
+        iris_norm=iris_norm,
+        valid_mask=valid_mask,
+        wavelengths=(wavelength,),
+        sigma_on_f=sigma_on_f,
+        radial_sigma=0.0,
+        row_step=row_step,
+        col_step=col_step,
+        zero_mean_rows=False,
     )
 
-    sub_strip = iris_norm[::row_step, :].astype(np.float64) - 127.5
+
+def extract_multiscale_log_gabor_iriscode(
+    iris_norm: np.ndarray,
+    valid_mask: np.ndarray,
+    wavelengths: tuple[float, ...] = (12.0, 18.0, 24.0),
+    sigma_on_f: float = 0.50,
+    radial_sigma: float = 4.0,
+    row_step: int = 4,
+    col_step: int = 2,
+    zero_mean_rows: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Codifica l'iride con banco di filtri 1D Log-Gabor multi-scala e smoothing
+    Gaussiano radiale preliminare (maggiore robustezza a piccoli scostamenti di
+    raggio pupillare/limbus). Concatena le scale lungo l'asse radiale così lo
+    shift circolare lungo l'asse angolare riallinea tutte le scale insieme.
+    """
+    if radial_sigma > 0.0:
+        smoothed = cv2.GaussianBlur(iris_norm, (1, 0), sigmaX=0.01, sigmaY=radial_sigma)
+    else:
+        smoothed = iris_norm
+
+    n_theta = smoothed.shape[1]
+    freqs = np.fft.fftfreq(n_theta)
+    pos = freqs > 0
+
+    sub_strip = smoothed[::row_step, :].astype(np.float32)
+    if zero_mean_rows:
+        sub_strip = sub_strip - np.mean(sub_strip, axis=1, keepdims=True)
+    else:
+        sub_strip = sub_strip - 127.5
+
     sub_valid = (valid_mask[::row_step, ::col_step] == 0)
-
     spectrum = np.fft.fft(sub_strip, axis=1)
-    response = np.fft.ifft(spectrum * lg_filter[None, :], axis=1)[:, ::col_step]
 
-    r_cnt, c_cnt = response.shape
-    code = np.empty((r_cnt, c_cnt * 2), dtype=bool)
-    code[:, 0::2] = (response.real >= 0.0)
-    code[:, 1::2] = (response.imag >= 0.0)
+    codes_all = []
+    masks_all = []
+    for wl in wavelengths:
+        fo = 1.0 / wl
+        lg_filter = np.zeros(n_theta, dtype=np.float32)
+        lg_filter[pos] = np.exp(
+            -(np.log(freqs[pos] / fo) ** 2) / (2.0 * (np.log(sigma_on_f) ** 2))
+        )
+        response = np.fft.ifft(spectrum * lg_filter[None, :], axis=1)[:, ::col_step]
 
-    vmask = np.empty((r_cnt, c_cnt * 2), dtype=bool)
-    vmask[:, 0::2] = sub_valid
-    vmask[:, 1::2] = sub_valid
-    return code, vmask
+        r_cnt, c_cnt = response.shape
+        code = np.empty((r_cnt, c_cnt * 2), dtype=bool)
+        code[:, 0::2] = (response.real >= 0.0)
+        code[:, 1::2] = (response.imag >= 0.0)
+
+        vmask = np.empty((r_cnt, c_cnt * 2), dtype=bool)
+        vmask[:, 0::2] = sub_valid
+        vmask[:, 1::2] = sub_valid
+
+        codes_all.append(code)
+        masks_all.append(vmask)
+
+    return np.concatenate(codes_all, axis=0), np.concatenate(masks_all, axis=0)
 
 
 def compute_masked_hamming_distance_matrix(
@@ -206,33 +245,43 @@ def compute_masked_hamming_distance_matrix(
     probe_masks: np.ndarray,
     gallery_codes: np.ndarray,
     gallery_masks: np.ndarray,
-    max_shift: int = 4,
+    max_shift: int = 6,
+    min_common_bits: float = 50.0,
+    batch_size: int = 256,
 ) -> np.ndarray:
     """
     Calcola la Fractional Hamming Distance mascherata con ricerca del minimo su
-    shift circolari orizzontali [-max_shift, +max_shift] per compensare la rotazione.
+    shift circolari orizzontali [-max_shift, +max_shift] a batch (basso uso RAM).
     """
     n_probe, n_rows, n_cols2 = probe_codes.shape
+    n_gallery = gallery_codes.shape[0]
     n_bits = n_rows * n_cols2
 
-    gc_f = gallery_codes.reshape(-1, n_bits).astype(np.float32)
-    gm_f = gallery_masks.reshape(-1, n_bits).astype(np.float32)
+    gc_f = gallery_codes.reshape(n_gallery, n_bits).astype(np.float32)
+    gm_f = gallery_masks.reshape(n_gallery, n_bits).astype(np.float32)
     gm_c = gc_f * gm_f
 
-    pc_f_orig = probe_codes.astype(np.float32)
-    pm_f_orig = probe_masks.astype(np.float32)
+    best_dm = np.full((n_probe, n_gallery), 1.0, dtype=np.float32)
 
-    best_dm = None
-    for shift in range(-max_shift, max_shift + 1):
-        step = shift * 2
-        p_c = np.roll(pc_f_orig, step, axis=2).reshape(n_probe, n_bits)
-        p_m = np.roll(pm_f_orig, step, axis=2).reshape(n_probe, n_bits)
-        pm_c = p_c * p_m
+    for start in range(0, n_probe, batch_size):
+        end = min(start + batch_size, n_probe)
+        pc_b = probe_codes[start:end].astype(np.float32)
+        pm_b = probe_masks[start:end].astype(np.float32)
+        b_sz = end - start
 
-        denom = p_m @ gm_f.T
-        num = (pm_c @ gm_f.T) + (p_m @ gm_c.T) - 2.0 * (pm_c @ gm_c.T)
-        hd = np.where(denom > 100.0, num / np.maximum(denom, 1.0), 1.0).astype(np.float32)
-        best_dm = hd if best_dm is None else np.minimum(best_dm, hd)
+        batch_best = None
+        for shift in range(-max_shift, max_shift + 1):
+            step = shift * 2
+            p_c = np.roll(pc_b, step, axis=2).reshape(b_sz, n_bits)
+            p_m = np.roll(pm_b, step, axis=2).reshape(b_sz, n_bits)
+            pm_c = p_c * p_m
+
+            denom = p_m @ gm_f.T
+            num = (pm_c @ gm_f.T) + (p_m @ gm_c.T) - 2.0 * (pm_c @ gm_c.T)
+            hd = np.where(denom > min_common_bits, num / np.maximum(denom, 1.0), 1.0).astype(np.float32)
+            batch_best = hd if batch_best is None else np.minimum(batch_best, hd)
+
+        best_dm[start:end, :] = batch_best
 
     return best_dm
 
@@ -277,7 +326,7 @@ def run_step2():
             sources.append(item["source_image"])
         return strips, masks, labels, sources
 
-    print("[1/4] Caricamento tensori normalizzati...")
+    print("[1/6] Caricamento tensori normalizzati...")
     g_strips, g_masks, gallery_labels, gallery_sources = load_tensors(gallery_items)
     p_strips, p_masks, probe_labels, probe_sources = load_tensors(probe_items)
 
@@ -308,7 +357,7 @@ def run_step2():
         print(f"      -> {method_name}: Rank-1 = {rr:.2f}% ({corr}/{len(probe_labels)}) | salvato in {out_file}")
 
     # 1. Partitioned LBP Grid (pesato)
-    print(f"[2/4] Estrazione Partitioned LBP (grid {CONFIG['n_rows']}x{CONFIG['n_cols']}, pesato)...")
+    print(f"[2/6] Estrazione Partitioned LBP (grid {CONFIG['n_rows']}x{CONFIG['n_cols']}, pesato)...")
     g_lbp, g_w = zip(*[
         extract_partitioned_lbp(s, m, "grid", CONFIG["n_rows"], CONFIG["n_cols"], CONFIG["hist_bins"])
         for s, m in zip(g_strips, g_masks)
@@ -324,8 +373,8 @@ def run_step2():
     )
     save_dm("distance_matrix_lbp_grid.npz", dm_lbp_grid, f"Partitioned LBP Grid ({CONFIG['n_rows']}x{CONFIG['n_cols']})")
 
-    # 2. Partitioned LBP Horizontal (pesato, per confronto su curva CMC)
-    print(f"[3/4] Estrazione Partitioned LBP (horizontal {CONFIG['n_rows']}x1, pesato)...")
+    # 2. Partitioned LBP Horizontal (pesato)
+    print(f"[3/6] Estrazione Partitioned LBP (horizontal {CONFIG['n_rows']}x1, pesato)...")
     gh_lbp, gh_w = zip(*[
         extract_partitioned_lbp(s, m, "horizontal", CONFIG["n_rows"], 1, CONFIG["hist_bins"])
         for s, m in zip(g_strips, g_masks)
@@ -341,8 +390,25 @@ def run_step2():
     )
     save_dm("distance_matrix_lbp_horizontal.npz", dm_lbp_horiz, f"Partitioned LBP Horizontal ({CONFIG['n_rows']}x1)")
 
-    # 3. 1D Log-Gabor IrisCode + Fractional Hamming Distance
-    print("[4/4] Estrazione 1D Log-Gabor IrisCode + Fractional Hamming Distance...")
+    # 3. Partitioned LBP Vertical (pesato, 1x4 per confronto diretto con Horizontal 4x1)
+    print(f"[4/6] Estrazione Partitioned LBP (vertical 1x{CONFIG['n_rows']}, pesato)...")
+    gv_lbp, gv_w = zip(*[
+        extract_partitioned_lbp(s, m, "vertical", 1, CONFIG["n_rows"], CONFIG["hist_bins"])
+        for s, m in zip(g_strips, g_masks)
+    ])
+    pv_lbp, pv_w = zip(*[
+        extract_partitioned_lbp(s, m, "vertical", 1, CONFIG["n_rows"], CONFIG["hist_bins"])
+        for s, m in zip(p_strips, p_masks)
+    ])
+    dm_lbp_vert = compute_weighted_chi_square_distance_matrix(
+        np.stack(pv_lbp), np.stack(pv_w),
+        np.stack(gv_lbp), np.stack(gv_w),
+        min_valid_ratio=CONFIG["min_block_valid_ratio"],
+    )
+    save_dm("distance_matrix_lbp_vertical.npz", dm_lbp_vert, f"Partitioned LBP Vertical (1x{CONFIG['n_rows']})")
+
+    # 4. 1D Log-Gabor Singola Scala (baseline)
+    print("[5/6] Estrazione 1D Log-Gabor Singola Scala (baseline wl=16)...")
     g_codes, g_cmasks = zip(*[
         extract_log_gabor_iriscode(
             s, m,
@@ -368,8 +434,39 @@ def run_step2():
         np.stack(g_codes), np.stack(g_cmasks),
         max_shift=CONFIG["gabor_max_shift"],
     )
-    save_dm("distance_matrix_gabor.npz", dm_gabor, "1D Log-Gabor (Hamming)")
-    save_dm("distance_matrix.npz", dm_gabor, "1D Log-Gabor (Hamming)")
+    save_dm("distance_matrix_gabor.npz", dm_gabor, "1D Log-Gabor Single-Scale (wl=16)")
+
+    # 5. 1D Log-Gabor Multi-Scala Ottimizzato
+    print(f"[6/6] Estrazione 1D Log-Gabor Multi-Scala {CONFIG['ms_gabor_wavelengths']} (rsig={CONFIG['ms_gabor_radial_sigma']})...")
+    gms_codes, gms_cmasks = zip(*[
+        extract_multiscale_log_gabor_iriscode(
+            s, m,
+            wavelengths=CONFIG["ms_gabor_wavelengths"],
+            sigma_on_f=CONFIG["ms_gabor_sigma_on_f"],
+            radial_sigma=CONFIG["ms_gabor_radial_sigma"],
+            row_step=CONFIG["ms_gabor_row_step"],
+            col_step=CONFIG["ms_gabor_col_step"],
+        )
+        for s, m in zip(g_strips, g_masks)
+    ])
+    pms_codes, pms_cmasks = zip(*[
+        extract_multiscale_log_gabor_iriscode(
+            s, m,
+            wavelengths=CONFIG["ms_gabor_wavelengths"],
+            sigma_on_f=CONFIG["ms_gabor_sigma_on_f"],
+            radial_sigma=CONFIG["ms_gabor_radial_sigma"],
+            row_step=CONFIG["ms_gabor_row_step"],
+            col_step=CONFIG["ms_gabor_col_step"],
+        )
+        for s, m in zip(p_strips, p_masks)
+    ])
+    dm_ms_gabor = compute_masked_hamming_distance_matrix(
+        np.stack(pms_codes), np.stack(pms_cmasks),
+        np.stack(gms_codes), np.stack(gms_cmasks),
+        max_shift=CONFIG["ms_gabor_max_shift"],
+    )
+    save_dm("distance_matrix_gabor_multiscale.npz", dm_ms_gabor, "1D Log-Gabor Multi-Scale (12,18,24)")
+    save_dm("distance_matrix.npz", dm_ms_gabor, "1D Log-Gabor Multi-Scale (12,18,24)")
 
 
 if __name__ == "__main__":
