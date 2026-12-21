@@ -108,7 +108,7 @@ def compute_verification_metrics(
     # AUC tramite regola del trapezio
     far_curve = np.concatenate([[0.0], far, [1.0]])
     gar_curve = np.concatenate([[0.0], gar, [1.0]])
-    auc = float(np.trapz(gar_curve, far_curve))
+    auc = float((np.trapezoid if hasattr(np, "trapezoid") else np.trapz)(gar_curve, far_curve))
 
     # Indice di decidibilità d'
     mu_g, std_g = float(gen.mean()), float(gen.std())

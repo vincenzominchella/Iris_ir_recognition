@@ -20,6 +20,8 @@ CONFIG = {
         "distance_matrix_lbp_grid.npz",
         "distance_matrix_lbp_vertical.npz",
         "distance_matrix_lbp_horizontal.npz",
+        "distance_matrix_mobilenetv3_small.npz",
+        "distance_matrix_dinov2_vits14.npz",
     ],
 }
 

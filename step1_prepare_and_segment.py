@@ -13,7 +13,10 @@ from scipy.ndimage import map_coordinates
 # ==============================================================================
 CONFIG = {
     # Percorso alla cartella contenente le immagini estratte di CASIA-Iris-Interval
-    "dataset_dir": "data/CASIA-Iris-Interval",
+     "dataset_dir": "data/CASIA-Iris-Interval",
+    
+    # Percorso alla cartella contenente le immagini estratte di MMU-Iris-Database
+    #"dataset_dir": "data/MMU-Iris-Database",   
     # Cartella di output dove salveremo manifest JSON, tensori normalizzati e immagini di debug
     "output_dir": "output_step1",
     # Numero di immagini per ciascun occhio da inserire nella GALLERY (enrollment).
@@ -275,7 +278,7 @@ def segment_iris(gray_img: np.ndarray, use_posterization: bool = True) -> dict:
     # risultando la regione più scura dell'immagine.
     # Calcoliamo il 12° percentile delle intensità per adattarci automaticamente
     # alla luminosità del singolo frame.
-    dark_thresh = np.percentile(denoised, 12)
+    dark_thresh = np.percentile(denoised, 4)
     _, pupil_bin = cv2.threshold(denoised, dark_thresh, 255, cv2.THRESH_BINARY_INV)
 
     # Operazioni morfologiche (Closing + Opening) per chiudere buchi interni

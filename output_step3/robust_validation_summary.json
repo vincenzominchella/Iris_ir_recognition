@@ -21,45 +21,45 @@
       45,
       46
     ],
-    "rank1_mean": 94.82,
-    "rank1_std": 0.69,
-    "cms5_mean": 96.81,
-    "cms5_std": 0.21,
-    "cms10_mean": 97.28,
-    "cms10_std": 0.23,
-    "cms20_mean": 97.66,
-    "cms20_std": 0.24,
-    "cms50_mean": 98.31,
-    "cms50_std": 0.21,
-    "d_prime_mean": 3.095,
-    "d_prime_std": 0.022
+    "rank1_mean": 97.16,
+    "rank1_std": 0.3,
+    "cms5_mean": 98.42,
+    "cms5_std": 0.3,
+    "cms10_mean": 98.69,
+    "cms10_std": 0.27,
+    "cms20_mean": 99.04,
+    "cms20_std": 0.21,
+    "cms50_mean": 99.35,
+    "cms50_std": 0.2,
+    "d_prime_mean": 3.563,
+    "d_prime_std": 0.033
   },
   "verification_1_to_1": {
     "n_genuine_pairs": 8923,
     "n_impostor_pairs": 3364580,
-    "mu_genuine": 0.2932,
-    "std_genuine": 0.0724,
-    "mu_impostor": 0.4594,
-    "std_impostor": 0.0174,
-    "d_prime": 3.1579,
-    "auc": 0.979308,
-    "eer_percent": 5.114,
-    "eer_threshold": 0.4283,
-    "zero_far_frr_percent": 86.47,
-    "zero_far_threshold": 0.2175,
-    "zero_frr_far_percent": 99.01,
-    "zero_frr_threshold": 0.4925,
+    "mu_genuine": 0.2794,
+    "std_genuine": 0.0677,
+    "mu_impostor": 0.4585,
+    "std_impostor": 0.0178,
+    "d_prime": 3.6145,
+    "auc": 0.990629,
+    "eer_percent": 3.138,
+    "eer_threshold": 0.4211,
+    "zero_far_frr_percent": 30.82,
+    "zero_far_threshold": 0.3075,
+    "zero_frr_far_percent": 99.26,
+    "zero_frr_threshold": 0.4936,
     "at_far_0_1_percent": {
-      "threshold": 0.3889980861693621,
-      "far_percent": 0.097,
-      "frr_percent": 11.03,
-      "gar_percent": 88.97
+      "threshold": 0.3871512215137482,
+      "far_percent": 0.0975,
+      "frr_percent": 7.21,
+      "gar_percent": 92.79
     },
     "at_far_1_percent": {
-      "threshold": 0.41118614561855793,
-      "far_percent": 0.9978,
-      "frr_percent": 7.18,
-      "gar_percent": 92.82
+      "threshold": 0.4088249047994614,
+      "far_percent": 0.9653,
+      "frr_percent": 4.33,
+      "gar_percent": 95.67
     }
   },
   "openset_watchlist": {
@@ -67,22 +67,22 @@
     "known_classes": 263,
     "unknown_classes": 100,
     "at_fpir_1_percent": {
-      "threshold": 0.343,
-      "fpir_percent": 0.97,
-      "dir1_percent": 87.63,
-      "fnir_percent": 12.37
+      "threshold": 0.347,
+      "fpir_percent": 0.95,
+      "dir1_percent": 93.28,
+      "fnir_percent": 6.72
     },
     "at_fpir_5_percent": {
-      "threshold": 0.365,
-      "fpir_percent": 4.77,
-      "dir1_percent": 91.69,
-      "fnir_percent": 8.31
+      "threshold": 0.364,
+      "fpir_percent": 4.74,
+      "dir1_percent": 95.37,
+      "fnir_percent": 4.63
     },
     "at_fpir_10_percent": {
-      "threshold": 0.374,
-      "fpir_percent": 9.67,
-      "dir1_percent": 92.94,
-      "fnir_percent": 7.06
+      "threshold": 0.372,
+      "fpir_percent": 9.53,
+      "dir1_percent": 96.07,
+      "fnir_percent": 3.93
     }
   }
 }
