@@ -1,0 +1,142 @@
+{
+  "dataset": "CASIA-Iris-Interval",
+  "step1_acquisition_metrics": {
+    "fte_gallery": {
+      "total": 726,
+      "success": 725,
+      "failed": 1,
+      "fte_percent": 0.14,
+      "failure_breakdown": {
+        "Qualit\u00e0 insufficiente: ROI visibile < 30%": 1
+      }
+    },
+    "fta_probe": {
+      "total": 1872,
+      "success": 1872,
+      "failed": 0,
+      "fta_percent": 0.0,
+      "failure_breakdown": {}
+    },
+    "closed_set_post_seg": {
+      "active_classes": 363,
+      "repaired_classes_from_probe": 1,
+      "dropped_classes_insufficient_valid": 0,
+      "final_gallery_count": 726,
+      "final_probe_count": 1871
+    }
+  },
+  "methods": [
+    {
+      "file": "distance_matrix_gabor_multiscale.npz",
+      "method": "1D Log-Gabor Multi-Scale (12,18,24)",
+      "n_classes": 363,
+      "n_probes": 1871,
+      "rank1_rr_percent": 97.54,
+      "cms_5_percent": 98.34,
+      "cms_10_percent": 98.88,
+      "cms_20_percent": 98.93,
+      "cms_50_percent": 99.31,
+      "decidability_d_prime": 3.6195,
+      "mu_genuine": 0.2786,
+      "std_genuine": 0.068,
+      "mu_impostor": 0.4585,
+      "std_impostor": 0.0178
+    },
+    {
+      "file": "distance_matrix_gabor.npz",
+      "method": "1D Log-Gabor Single-Scale (wl=16)",
+      "n_classes": 363,
+      "n_probes": 1871,
+      "rank1_rr_percent": 95.08,
+      "cms_5_percent": 97.17,
+      "cms_10_percent": 97.7,
+      "cms_20_percent": 98.02,
+      "cms_50_percent": 98.77,
+      "decidability_d_prime": 3.036,
+      "mu_genuine": 0.3355,
+      "std_genuine": 0.0614,
+      "mu_impostor": 0.4703,
+      "std_impostor": 0.0133
+    },
+    {
+      "file": "distance_matrix_lbp_grid.npz",
+      "method": "Partitioned LBP Grid (4x16)",
+      "n_classes": 363,
+      "n_probes": 1871,
+      "rank1_rr_percent": 79.16,
+      "cms_5_percent": 89.74,
+      "cms_10_percent": 92.25,
+      "cms_20_percent": 94.55,
+      "cms_50_percent": 97.06,
+      "decidability_d_prime": 1.6529,
+      "mu_genuine": 0.1817,
+      "std_genuine": 0.0422,
+      "mu_impostor": 0.2509,
+      "std_impostor": 0.0415
+    },
+    {
+      "file": "distance_matrix_lbp_vertical.npz",
+      "method": "Partitioned LBP Vertical (1x4)",
+      "n_classes": 363,
+      "n_probes": 1871,
+      "rank1_rr_percent": 49.17,
+      "cms_5_percent": 69.05,
+      "cms_10_percent": 76.11,
+      "cms_20_percent": 82.63,
+      "cms_50_percent": 89.63,
+      "decidability_d_prime": 0.8913,
+      "mu_genuine": 0.0204,
+      "std_genuine": 0.0184,
+      "mu_impostor": 0.0384,
+      "std_impostor": 0.0219
+    },
+    {
+      "file": "distance_matrix_lbp_horizontal.npz",
+      "method": "Partitioned LBP Horizontal (4x1)",
+      "n_classes": 363,
+      "n_probes": 1871,
+      "rank1_rr_percent": 51.26,
+      "cms_5_percent": 71.46,
+      "cms_10_percent": 77.55,
+      "cms_20_percent": 83.16,
+      "cms_50_percent": 91.13,
+      "decidability_d_prime": 0.9525,
+      "mu_genuine": 0.0201,
+      "std_genuine": 0.0178,
+      "mu_impostor": 0.0387,
+      "std_impostor": 0.021
+    },
+    {
+      "file": "distance_matrix_mobilenetv3_small.npz",
+      "method": "MobileNetV3-Small (Pretrained)",
+      "n_classes": 363,
+      "n_probes": 1871,
+      "rank1_rr_percent": 46.66,
+      "cms_5_percent": 63.71,
+      "cms_10_percent": 70.66,
+      "cms_20_percent": 77.93,
+      "cms_50_percent": 86.1,
+      "decidability_d_prime": 1.3695,
+      "mu_genuine": 0.127,
+      "std_genuine": 0.0848,
+      "mu_impostor": 0.2618,
+      "std_impostor": 0.1103
+    },
+    {
+      "file": "distance_matrix_dinov2_vits14.npz",
+      "method": "DINOv2 ViT-S/14 (Pretrained)",
+      "n_classes": 363,
+      "n_probes": 1871,
+      "rank1_rr_percent": 37.31,
+      "cms_5_percent": 58.2,
+      "cms_10_percent": 66.54,
+      "cms_20_percent": 75.95,
+      "cms_50_percent": 85.73,
+      "decidability_d_prime": 1.3851,
+      "mu_genuine": 0.1307,
+      "std_genuine": 0.0551,
+      "mu_impostor": 0.2187,
+      "std_impostor": 0.071
+    }
+  ]
+}

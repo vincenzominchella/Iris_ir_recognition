@@ -6,6 +6,7 @@ Produce due matrici di distanza in output_step2/ nello stesso formato
 degli altri metodi dello Step 2, pronte per step3_evaluate_closed_set.py.
 """
 
+import argparse
 import json
 import time
 from pathlib import Path
@@ -19,11 +20,24 @@ from torchvision import models
 # =====================================================================
 # CONFIGURAZIONE
 # =====================================================================
+DATASETS = {
+    "casia": {
+        "name": "CASIA-Iris-Interval",
+        "step1_dir": Path("output_step1_casia"),
+        "step2_dir": Path("output_step2_casia"),
+    },
+    "mmu": {
+        "name": "MMU-Iris-Database",
+        "step1_dir": Path("output_step1_mmu"),
+        "step2_dir": Path("output_step2_mmu"),
+    },
+}
+
 CONFIG = {
-    "manifest_path": Path("output_step1/processed_manifest.json"),
-    "step1_dir": Path("output_step1"),
-    "step2_dir": Path("output_step2"),
-    "ref_dist_path": Path("output_step2/distance_matrix_gabor_multiscale.npz"),
+    "manifest_path": Path("output_step1_casia/processed_manifest.json"),
+    "step1_dir": Path("output_step1_casia"),
+    "step2_dir": Path("output_step2_casia"),
+    "ref_dist_path": Path("output_step2_casia/distance_matrix_gabor_multiscale.npz"),
     "shifts": [-6, -3, 0, 3, 6],   # Piccoli spostamenti laterali (come max_shift=6)
     "batch_size": 64,
 }
@@ -351,20 +365,21 @@ def run_and_save(
 # =====================================================================
 # MAIN
 # =====================================================================
-def main():
-    device = get_device()
-    print(f"Dispositivo rilevato: {device}")
+def run_dataset(dataset_key: str, device, mobilenet, dinov2):
+    ds = DATASETS[dataset_key]
+    CONFIG["step1_dir"] = ds["step1_dir"]
+    CONFIG["step2_dir"] = ds["step2_dir"]
+    CONFIG["manifest_path"] = ds["step1_dir"] / "processed_manifest.json"
+    CONFIG["ref_dist_path"] = ds["step2_dir"] / "distance_matrix_gabor_multiscale.npz"
+    CONFIG["step2_dir"].mkdir(parents=True, exist_ok=True)
 
-    print("Caricamento tensori normalizzati dallo Step 1...")
+    print(f"\n=== [{ds['name']}] Caricamento tensori normalizzati dallo Step 1... ===")
     g_paths, g_labels, g_sources, p_paths, p_labels, p_sources = load_dataset_splits()
     print(f"Gallery: {len(g_paths)} immagini | Probe: {len(p_paths)} immagini")
 
     g_imgs, g_valids = load_all_tensors(g_paths)
     p_imgs, p_valids = load_all_tensors(p_paths)
 
-    # 1) MobileNetV3-Small (pre-addestrata su ImageNet)
-    print("\nScaricamento/caricamento MobileNetV3-Small...")
-    mobilenet = models.mobilenet_v3_small(weights=models.MobileNet_V3_Small_Weights.DEFAULT)
     run_and_save(
         model_name="MobileNetV3-Small",
         method_label="MobileNetV3-Small (Pretrained)",
@@ -375,10 +390,6 @@ def main():
         p_imgs=p_imgs, p_valids=p_valids, p_labels=p_labels, p_sources=p_sources,
         device=device,
     )
-
-    # 2) DINOv2 ViT-S/14 (pre-addestrato self-supervised da Meta)
-    print("\nScaricamento/caricamento DINOv2 (dinov2_vits14)...")
-    dinov2 = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14")
     run_and_save(
         model_name="DINOv2 ViT-S/14",
         method_label="DINOv2 ViT-S/14 (Pretrained)",
@@ -390,7 +401,25 @@ def main():
         device=device,
     )
 
-    print("\nTutto pronto! Ora possiamo integrare i due file nello Step 3.")
+
+def main():
+    parser = argparse.ArgumentParser(description="Step 2b: Estrazione neural (CASIA & MMU)")
+    parser.add_argument("--dataset", choices=["all", "casia", "mmu"], default="all")
+    args = parser.parse_args()
+
+    device = get_device()
+    print(f"Dispositivo rilevato: {device}")
+
+    print("\nScaricamento/caricamento MobileNetV3-Small...")
+    mobilenet = models.mobilenet_v3_small(weights=models.MobileNet_V3_Small_Weights.DEFAULT)
+    print("Scaricamento/caricamento DINOv2 (dinov2_vits14)...")
+    dinov2 = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14")
+
+    keys = list(DATASETS.keys()) if args.dataset == "all" else [args.dataset]
+    for k in keys:
+        run_dataset(k, device, mobilenet, dinov2)
+
+    print("\nTutto pronto! Ora puoi eseguire step3_evaluate_closed_set.py.")
 
 
 if __name__ == "__main__":

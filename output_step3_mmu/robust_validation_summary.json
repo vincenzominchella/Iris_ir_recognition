@@ -1,0 +1,89 @@
+{
+  "dataset": "MMU-Iris-Database",
+  "extractor": {
+    "name": "1D Log-Gabor Multi-Scale",
+    "wavelengths": [
+      12.0,
+      18.0,
+      24.0
+    ],
+    "sigma_on_f": 0.5,
+    "radial_sigma": 4.0,
+    "row_step": 4,
+    "col_step": 2,
+    "max_shift": 6
+  },
+  "closed_set_multisplit": {
+    "n_splits": 5,
+    "seeds": [
+      42,
+      43,
+      44,
+      45,
+      46
+    ],
+    "rank1_mean": 90.11,
+    "rank1_std": 0.99,
+    "cms5_mean": 94.2,
+    "cms5_std": 1.14,
+    "cms10_mean": 95.46,
+    "cms10_std": 0.89,
+    "cms20_mean": 96.8,
+    "cms20_std": 0.77,
+    "cms50_mean": 98.51,
+    "cms50_std": 0.67,
+    "d_prime_mean": 2.559,
+    "d_prime_std": 0.029
+  },
+  "verification_1_to_1": {
+    "n_genuine_pairs": 896,
+    "n_impostor_pairs": 99680,
+    "mu_genuine": 0.2934,
+    "std_genuine": 0.083,
+    "mu_impostor": 0.4488,
+    "std_impostor": 0.0226,
+    "d_prime": 2.5554,
+    "auc": 0.960532,
+    "eer_percent": 9.116,
+    "eer_threshold": 0.4166,
+    "zero_far_frr_percent": 35.27,
+    "zero_far_threshold": 0.3219,
+    "zero_frr_far_percent": 98.06,
+    "zero_frr_threshold": 0.4871,
+    "at_far_0_1_percent": {
+      "threshold": 0.3582749592289328,
+      "far_percent": 0.0953,
+      "frr_percent": 24.22,
+      "gar_percent": 75.78
+    },
+    "at_far_1_percent": {
+      "threshold": 0.3853089896664023,
+      "far_percent": 0.9852,
+      "frr_percent": 16.29,
+      "gar_percent": 83.71
+    }
+  },
+  "openset_watchlist": {
+    "n_splits": 5,
+    "known_classes": 65,
+    "unknown_classes": 25,
+    "at_fpir_1_percent": {
+      "threshold": 0.341,
+      "fpir_percent": 0.64,
+      "dir1_percent": 83.23,
+      "fnir_percent": 16.77
+    },
+    "at_fpir_5_percent": {
+      "threshold": 0.352,
+      "fpir_percent": 4.49,
+      "dir1_percent": 85.6,
+      "fnir_percent": 14.4
+    },
+    "at_fpir_10_percent": {
+      "threshold": 0.359,
+      "fpir_percent": 8.99,
+      "dir1_percent": 86.94,
+      "fnir_percent": 13.06
+    }
+  }
+}

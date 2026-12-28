@@ -1,7 +1,9 @@
+import argparse
 import os
 import re
 import json
 import random
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 import cv2
 import numpy as np
@@ -9,33 +11,40 @@ from scipy.ndimage import map_coordinates
 
 
 # ==============================================================================
-# 1. CONFIGURAZIONE GLOBALE DEL PROGETTO
+# 1. CONFIGURAZIONE GLOBALE DEL PROGETTO (PIPELINE CONGELATA)
 # ==============================================================================
+DATASETS = {
+    "casia": {
+        "name": "CASIA-Iris-Interval",
+        "dataset_dir": "data/CASIA-Iris-Interval",
+        "output_dir": "output_step1_casia",
+    },
+    "mmu": {
+        "name": "MMU-Iris-Database",
+        "dataset_dir": "data/MMU-Iris-Database",
+        "output_dir": "output_step1_mmu",
+    },
+}
+
 CONFIG = {
-    # Percorso alla cartella contenente le immagini estratte di CASIA-Iris-Interval
-     "dataset_dir": "data/CASIA-Iris-Interval",
-    
-    # Percorso alla cartella contenente le immagini estratte di MMU-Iris-Database
-    #"dataset_dir": "data/MMU-Iris-Database",   
-    # Cartella di output dove salveremo manifest JSON, tensori normalizzati e immagini di debug
-    "output_dir": "output_step1",
+    # Valori di default (sovrascritti automaticamente da DATASETS per esecuzione parallela)
+    "dataset_dir": "data/CASIA-Iris-Interval",
+    "output_dir": "output_step1_casia",
     # Numero di immagini per ciascun occhio da inserire nella GALLERY (enrollment).
-    # Tutte le restanti immagini dello stesso occhio andranno nel PROBE set (test).
     "gallery_samples_per_class": 2,
     # Numero minimo di immagini totali richieste affinché un occhio venga incluso
-    # (es. 2 gallery + almeno 1 probe = 3)
     "min_samples_per_class": 3,
+    # Soglia minima di area ROI valida (mask == 0) per accettare il campione (FTE/FTA).
+    # Impostare a 0.0 per disattivare il controllo qualità.
+    "min_valid_roi_ratio": 0.30,
     # Seed fisso per garantire che lo split Gallery/Probe sia 100% riproducibile
     "random_seed": 42,
-    # Dimensioni della striscia iridea normalizzata (Rubber Sheet Model di Daugman):
-    # - norm_height (R): risoluzione radiale (dal bordo pupillare al limbus)
-    # - norm_width (Theta): risoluzione angolare (da 0 a 2*pi radianti)
+    # Dimensioni della striscia iridea normalizzata (Rubber Sheet Model di Daugman)
     "norm_height": 64,
     "norm_width": 256,
     # Numero di immagini campione per cui salvare il grafico diagnostico PNG
     "num_debug_images": 15,
-    # Attiva/disattiva la posterizzazione ispirata all'algoritmo ISIS (Lezione 10)
-    # prima della ricerca dei cerchi (utile per sopprimere il rumore delle ciglia)
+    # Posterizzazione ispirata all'algoritmo ISIS (Lezione 10)
     "use_isis_posterization": True,
 }
 
@@ -536,8 +545,15 @@ def save_debug_visualization(
     cv2.imwrite(str(save_path), combined)
 
 
-def run_pipeline():
-    out_dir = Path(CONFIG["output_dir"])
+def run_pipeline(dataset_key: str = "casia", min_roi_ratio: float | None = None):
+    ds = DATASETS[dataset_key]
+    cfg = dict(CONFIG)
+    cfg["dataset_dir"] = ds["dataset_dir"]
+    cfg["output_dir"] = ds["output_dir"]
+    if min_roi_ratio is not None:
+        cfg["min_valid_roi_ratio"] = float(min_roi_ratio)
+
+    out_dir = Path(cfg["output_dir"])
     debug_dir = out_dir / "debug_visualizations"
     tensors_dir = out_dir / "normalized_tensors"
     debug_dir.mkdir(parents=True, exist_ok=True)
@@ -549,15 +565,16 @@ def run_pipeline():
     for old_png in debug_dir.glob("*.png"):
         old_png.unlink()
 
-    print("[1/3] Indicizzazione dataset CASIA e creazione split Closed-Set (Gallery/Probe)...")
+    tag = f"[{ds['name']}]"
+    print(f"{tag} [1/3] Indicizzazione dataset e split Closed-Set (Gallery/Probe)...")
     split = build_closed_set_split(
-        dataset_dir=CONFIG["dataset_dir"],
-        gallery_per_class=CONFIG["gallery_samples_per_class"],
-        min_samples=CONFIG["min_samples_per_class"],
-        seed=CONFIG["random_seed"],
+        dataset_dir=cfg["dataset_dir"],
+        gallery_per_class=cfg["gallery_samples_per_class"],
+        min_samples=cfg["min_samples_per_class"],
+        seed=cfg["random_seed"],
     )
     print(
-        f"      Classi (occhi) attive: {split['total_classes']} (scartate <{CONFIG['min_samples_per_class']} img: {split['skipped_classes']}) | "
+        f"{tag}       Classi (occhi) attive: {split['total_classes']} (scartate <{cfg['min_samples_per_class']} img: {split['skipped_classes']}) | "
         f"Gallery: {split['gallery_count']} img | Probe: {split['probe_count']} img"
     )
 
@@ -568,8 +585,9 @@ def run_pipeline():
         "probe": {"total": 0, "success": 0, "failed": 0, "failure_reasons": {}},
     }
     debug_saved = 0
+    roi_thresh = cfg["min_valid_roi_ratio"]
 
-    print("[2/3] Esecuzione Segmentazione + Normalizzazione Rubber Sheet...")
+    print(f"{tag} [2/3] Segmentazione + Normalizzazione Rubber Sheet (min ROI={roi_thresh:.2f})...")
     for subset_name in ["gallery", "probe"]:
         st = subset_stats[subset_name]
         for item in split[subset_name]:
@@ -585,7 +603,7 @@ def run_pipeline():
                 )
                 continue
 
-            seg = segment_iris(gray, use_posterization=CONFIG["use_isis_posterization"])
+            seg = segment_iris(gray, use_posterization=cfg["use_isis_posterization"])
             if not seg["success"]:
                 st["failed"] += 1
                 reason = seg["reason"]
@@ -597,9 +615,18 @@ def run_pipeline():
                 pupil=seg["pupil"],
                 iris=seg["iris"],
                 reflection_mask=seg["reflection_mask"],
-                norm_h=CONFIG["norm_height"],
-                norm_w=CONFIG["norm_width"],
+                norm_h=cfg["norm_height"],
+                norm_w=cfg["norm_width"],
             )
+
+            # Controllo qualità minimo: area ROI iridea visibile (mask == 0)
+            roi_ratio = float(np.mean(valid_mask == 0))
+            if roi_thresh > 0.0 and roi_ratio < roi_thresh:
+                st["failed"] += 1
+                reason = f"Qualità insufficiente: ROI visibile < {int(round(roi_thresh * 100))}%"
+                st["failure_reasons"][reason] = st["failure_reasons"].get(reason, 0) + 1
+                continue
+
             st["success"] += 1
 
             segmented_by_class.setdefault(class_id, []).append({
@@ -609,16 +636,15 @@ def run_pipeline():
                 "img_stem": img_path.stem,
                 "norm_strip": norm_strip,
                 "valid_mask": valid_mask,
+                "roi_ratio": roi_ratio,
                 "pupil": seg["pupil"],
                 "iris": seg["iris"],
                 "gray": gray,
             })
 
-    # Riparazione deterministica Closed-Set post-segmentazione:
-    # garantisce che ogni classe attiva abbia esattamente gallery_samples_per_class
-    # template validi in Gallery e almeno 1 Probe valido (nessun probe perso a valle).
-    gallery_target = CONFIG["gallery_samples_per_class"]
-    min_valid_samples = CONFIG["min_samples_per_class"]
+    # Riparazione deterministica Closed-Set post-segmentazione
+    gallery_target = cfg["gallery_samples_per_class"]
+    min_valid_samples = cfg["min_samples_per_class"]
     processed_manifest = {"gallery": [], "probe": []}
     repaired_classes = 0
     dropped_post_seg_classes = 0
@@ -648,11 +674,12 @@ def run_pipeline():
                     "class_id": class_id,
                     "source_image": rec["source_image"],
                     "tensor_path": tensor_path.as_posix(),
+                    "roi_ratio": round(rec["roi_ratio"], 4),
                     "pupil": rec["pupil"],
                     "iris": rec["iris"],
                 })
 
-                if debug_saved < CONFIG["num_debug_images"]:
+                if debug_saved < cfg["num_debug_images"]:
                     dbg_path = debug_dir / f"debug_{debug_saved:02d}_{class_id}_{rec['img_stem']}.png"
                     save_debug_visualization(
                         rec["gray"], rec["pupil"], rec["iris"],
@@ -660,7 +687,6 @@ def run_pipeline():
                     )
                     debug_saved += 1
 
-    # Metriche separate FTE (Gallery / Enrollment) e FTA (Probe / Acquisition)
     g_st, p_st = subset_stats["gallery"], subset_stats["probe"]
     total_processed = g_st["total"] + p_st["total"]
     total_success = g_st["success"] + p_st["success"]
@@ -676,7 +702,8 @@ def run_pipeline():
             combined_reasons[k] = combined_reasons.get(k, 0) + v
 
     summary = {
-        "config": CONFIG,
+        "dataset": ds["name"],
+        "config": cfg,
         "statistics": {
             "total_processed": total_processed,
             "successful_segmentations": total_success,
@@ -712,17 +739,35 @@ def run_pipeline():
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
 
-    print("[3/3] Completato!")
-    print(f"      Segmentazioni riuscite: {total_success}/{total_processed} (Failure totale: {overall_fail_rate:.2f}%)")
-    print(f"      FTE (Gallery):          {fte_rate:.2f}% ({g_st['failed']}/{g_st['total']})")
-    print(f"      FTA (Probe):            {fta_rate:.2f}% ({p_st['failed']}/{p_st['total']})")
+    print(f"{tag} [3/3] Completato!")
+    print(f"{tag}       Segmentazioni riuscite: {total_success}/{total_processed} (Failure totale: {overall_fail_rate:.2f}%)")
+    print(f"{tag}       FTE (Gallery):          {fte_rate:.2f}% ({g_st['failed']}/{g_st['total']})")
+    print(f"{tag}       FTA (Probe):            {fta_rate:.2f}% ({p_st['failed']}/{p_st['total']})")
     print(
-        f"      Closed-Set finale:      {summary['statistics']['closed_set_post_seg']['active_classes']} classi | "
+        f"{tag}       Closed-Set finale:      {summary['statistics']['closed_set_post_seg']['active_classes']} classi | "
         f"Gallery: {len(processed_manifest['gallery'])} | Probe: {len(processed_manifest['probe'])}"
     )
-    print(f"      Manifest salvato in:    {manifest_path}")
-    print(f"      Immagini di debug in:   {debug_dir}")
+    if combined_reasons:
+        print(f"{tag}       Cause fallimento:       {combined_reasons}")
+    print(f"{tag}       Manifest salvato in:    {manifest_path}")
+    return summary["statistics"]
+
+
+def _run_worker(args: tuple[str, float]):
+    key, min_roi = args
+    return key, run_pipeline(key, min_roi)
 
 
 if __name__ == "__main__":
-    run_pipeline()
+    parser = argparse.ArgumentParser(description="Step 1: Segmentazione e normalizzazione (CASIA & MMU in parallelo)")
+    parser.add_argument("--dataset", choices=["all", "casia", "mmu"], default="all")
+    parser.add_argument("--min-roi", type=float, default=CONFIG["min_valid_roi_ratio"],
+                        help="Soglia minima di iride visibile (mask==0), 0.0 per disattivare")
+    args = parser.parse_args()
+
+    keys = list(DATASETS.keys()) if args.dataset == "all" else [args.dataset]
+    if len(keys) == 1:
+        run_pipeline(keys[0], args.min_roi)
+    else:
+        with ProcessPoolExecutor(max_workers=len(keys)) as ex:
+            list(ex.map(_run_worker, [(k, args.min_roi) for k in keys]))

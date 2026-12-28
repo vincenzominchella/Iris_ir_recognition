@@ -1,15 +1,30 @@
+import argparse
 import json
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 import cv2
 import numpy as np
 
 
 # ==============================================================================
-# 1. CONFIGURAZIONE STEP 2 (FEATURE EXTRACTION & MATCHING)
+# 1. CONFIGURAZIONE STEP 2 (FEATURE EXTRACTION & MATCHING - PIPELINE CONGELATA)
 # ==============================================================================
+DATASETS = {
+    "casia": {
+        "name": "CASIA-Iris-Interval",
+        "manifest_path": "output_step1_casia/processed_manifest.json",
+        "output_dir": "output_step2_casia",
+    },
+    "mmu": {
+        "name": "MMU-Iris-Database",
+        "manifest_path": "output_step1_mmu/processed_manifest.json",
+        "output_dir": "output_step2_mmu",
+    },
+}
+
 CONFIG = {
-    "manifest_path": "output_step1/processed_manifest.json",
-    "output_dir": "output_step2",
+    "manifest_path": "output_step1_casia/processed_manifest.json",
+    "output_dir": "output_step2_casia",
     # Configurazione Partitioned LBP (Lezione 10 - Partitioned LBP)
     "partition_mode": "grid",
     "n_rows": 4,
@@ -299,15 +314,17 @@ def _rank1_preview(dist_matrix: np.ndarray, probe_labels: list[str], gallery_lab
     return rr, correct
 
 
-def run_step2():
-    manifest_path = Path(CONFIG["manifest_path"])
+def run_step2(dataset_key: str = "casia"):
+    ds = DATASETS[dataset_key]
+    manifest_path = Path(ds["manifest_path"])
+    tag = f"[{ds['name']}]"
     if not manifest_path.exists():
         raise FileNotFoundError(
-            f"Manifest dello Step 1 non trovato in {manifest_path.resolve()}. "
+            f"{tag} Manifest dello Step 1 non trovato in {manifest_path.resolve()}. "
             "Esegui prima step1_prepare_and_segment.py."
         )
 
-    out_dir = Path(CONFIG["output_dir"])
+    out_dir = Path(ds["output_dir"])
     out_dir.mkdir(parents=True, exist_ok=True)
 
     with open(manifest_path, "r", encoding="utf-8") as f:
@@ -326,7 +343,7 @@ def run_step2():
             sources.append(item["source_image"])
         return strips, masks, labels, sources
 
-    print("[1/6] Caricamento tensori normalizzati...")
+    print(f"{tag} [1/6] Caricamento tensori normalizzati...")
     g_strips, g_masks, gallery_labels, gallery_sources = load_tensors(gallery_items)
     p_strips, p_masks, probe_labels, probe_sources = load_tensors(probe_items)
 
@@ -334,13 +351,13 @@ def run_step2():
     valid_probe_idx = [i for i, lbl in enumerate(probe_labels) if lbl in gallery_label_set]
     if len(valid_probe_idx) < len(probe_labels):
         dropped = len(probe_labels) - len(valid_probe_idx)
-        print(f"      [NOTA] Esclusi {dropped} probe senza template in Gallery.")
+        print(f"{tag}       [NOTA] Esclusi {dropped} probe senza template in Gallery.")
         p_strips = [p_strips[i] for i in valid_probe_idx]
         p_masks = [p_masks[i] for i in valid_probe_idx]
         probe_labels = [probe_labels[i] for i in valid_probe_idx]
         probe_sources = [probe_sources[i] for i in valid_probe_idx]
 
-    print(f"      Gallery: {len(g_strips)} template | Probe: {len(p_strips)} query")
+    print(f"{tag}       Gallery: {len(g_strips)} template | Probe: {len(p_strips)} query")
 
     def save_dm(filename: str, dist_matrix: np.ndarray, method_name: str):
         out_file = out_dir / filename
@@ -354,10 +371,10 @@ def run_step2():
             method_name=np.array(method_name),
         )
         rr, corr = _rank1_preview(dist_matrix, probe_labels, gallery_labels)
-        print(f"      -> {method_name}: Rank-1 = {rr:.2f}% ({corr}/{len(probe_labels)}) | salvato in {out_file}")
+        print(f"{tag}       -> {method_name}: Rank-1 = {rr:.2f}% ({corr}/{len(probe_labels)}) | salvato in {out_file}")
 
     # 1. Partitioned LBP Grid (pesato)
-    print(f"[2/6] Estrazione Partitioned LBP (grid {CONFIG['n_rows']}x{CONFIG['n_cols']}, pesato)...")
+    print(f"{tag} [2/6] Estrazione Partitioned LBP (grid {CONFIG['n_rows']}x{CONFIG['n_cols']}, pesato)...")
     g_lbp, g_w = zip(*[
         extract_partitioned_lbp(s, m, "grid", CONFIG["n_rows"], CONFIG["n_cols"], CONFIG["hist_bins"])
         for s, m in zip(g_strips, g_masks)
@@ -374,7 +391,7 @@ def run_step2():
     save_dm("distance_matrix_lbp_grid.npz", dm_lbp_grid, f"Partitioned LBP Grid ({CONFIG['n_rows']}x{CONFIG['n_cols']})")
 
     # 2. Partitioned LBP Horizontal (pesato)
-    print(f"[3/6] Estrazione Partitioned LBP (horizontal {CONFIG['n_rows']}x1, pesato)...")
+    print(f"{tag} [3/6] Estrazione Partitioned LBP (horizontal {CONFIG['n_rows']}x1, pesato)...")
     gh_lbp, gh_w = zip(*[
         extract_partitioned_lbp(s, m, "horizontal", CONFIG["n_rows"], 1, CONFIG["hist_bins"])
         for s, m in zip(g_strips, g_masks)
@@ -391,7 +408,7 @@ def run_step2():
     save_dm("distance_matrix_lbp_horizontal.npz", dm_lbp_horiz, f"Partitioned LBP Horizontal ({CONFIG['n_rows']}x1)")
 
     # 3. Partitioned LBP Vertical (pesato, 1x4 per confronto diretto con Horizontal 4x1)
-    print(f"[4/6] Estrazione Partitioned LBP (vertical 1x{CONFIG['n_rows']}, pesato)...")
+    print(f"{tag} [4/6] Estrazione Partitioned LBP (vertical 1x{CONFIG['n_rows']}, pesato)...")
     gv_lbp, gv_w = zip(*[
         extract_partitioned_lbp(s, m, "vertical", 1, CONFIG["n_rows"], CONFIG["hist_bins"])
         for s, m in zip(g_strips, g_masks)
@@ -408,7 +425,7 @@ def run_step2():
     save_dm("distance_matrix_lbp_vertical.npz", dm_lbp_vert, f"Partitioned LBP Vertical (1x{CONFIG['n_rows']})")
 
     # 4. 1D Log-Gabor Singola Scala (baseline)
-    print("[5/6] Estrazione 1D Log-Gabor Singola Scala (baseline wl=16)...")
+    print(f"{tag} [5/6] Estrazione 1D Log-Gabor Singola Scala (baseline wl=16)...")
     g_codes, g_cmasks = zip(*[
         extract_log_gabor_iriscode(
             s, m,
@@ -437,7 +454,7 @@ def run_step2():
     save_dm("distance_matrix_gabor.npz", dm_gabor, "1D Log-Gabor Single-Scale (wl=16)")
 
     # 5. 1D Log-Gabor Multi-Scala Ottimizzato
-    print(f"[6/6] Estrazione 1D Log-Gabor Multi-Scala {CONFIG['ms_gabor_wavelengths']} (rsig={CONFIG['ms_gabor_radial_sigma']})...")
+    print(f"{tag} [6/6] Estrazione 1D Log-Gabor Multi-Scala {CONFIG['ms_gabor_wavelengths']} (rsig={CONFIG['ms_gabor_radial_sigma']})...")
     gms_codes, gms_cmasks = zip(*[
         extract_multiscale_log_gabor_iriscode(
             s, m,
@@ -470,4 +487,13 @@ def run_step2():
 
 
 if __name__ == "__main__":
-    run_step2()
+    parser = argparse.ArgumentParser(description="Step 2: Feature extraction e matching (CASIA & MMU in parallelo)")
+    parser.add_argument("--dataset", choices=["all", "casia", "mmu"], default="all")
+    args = parser.parse_args()
+
+    keys = list(DATASETS.keys()) if args.dataset == "all" else [args.dataset]
+    if len(keys) == 1:
+        run_step2(keys[0])
+    else:
+        with ProcessPoolExecutor(max_workers=len(keys)) as ex:
+            list(ex.map(run_step2, keys))

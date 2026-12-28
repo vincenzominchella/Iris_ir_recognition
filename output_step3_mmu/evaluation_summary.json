@@ -1,0 +1,142 @@
+{
+  "dataset": "MMU-Iris-Database",
+  "step1_acquisition_metrics": {
+    "fte_gallery": {
+      "total": 180,
+      "success": 180,
+      "failed": 0,
+      "fte_percent": 0.0,
+      "failure_breakdown": {}
+    },
+    "fta_probe": {
+      "total": 270,
+      "success": 269,
+      "failed": 1,
+      "fta_percent": 0.37,
+      "failure_breakdown": {
+        "Pupilla non rilevata da HoughCircles": 1
+      }
+    },
+    "closed_set_post_seg": {
+      "active_classes": 90,
+      "repaired_classes_from_probe": 0,
+      "dropped_classes_insufficient_valid": 0,
+      "final_gallery_count": 180,
+      "final_probe_count": 269
+    }
+  },
+  "methods": [
+    {
+      "file": "distance_matrix_gabor_multiscale.npz",
+      "method": "1D Log-Gabor Multi-Scale (12,18,24)",
+      "n_classes": 90,
+      "n_probes": 269,
+      "rank1_rr_percent": 89.96,
+      "cms_5_percent": 93.31,
+      "cms_10_percent": 94.8,
+      "cms_20_percent": 97.03,
+      "cms_50_percent": 98.14,
+      "decidability_d_prime": 2.5432,
+      "mu_genuine": 0.2938,
+      "std_genuine": 0.0832,
+      "mu_impostor": 0.4489,
+      "std_impostor": 0.0227
+    },
+    {
+      "file": "distance_matrix_gabor.npz",
+      "method": "1D Log-Gabor Single-Scale (wl=16)",
+      "n_classes": 90,
+      "n_probes": 269,
+      "rank1_rr_percent": 88.1,
+      "cms_5_percent": 92.19,
+      "cms_10_percent": 93.68,
+      "cms_20_percent": 95.54,
+      "cms_50_percent": 97.4,
+      "decidability_d_prime": 2.299,
+      "mu_genuine": 0.348,
+      "std_genuine": 0.0698,
+      "mu_impostor": 0.4647,
+      "std_impostor": 0.0171
+    },
+    {
+      "file": "distance_matrix_lbp_grid.npz",
+      "method": "Partitioned LBP Grid (4x16)",
+      "n_classes": 90,
+      "n_probes": 269,
+      "rank1_rr_percent": 86.99,
+      "cms_5_percent": 91.82,
+      "cms_10_percent": 93.68,
+      "cms_20_percent": 95.17,
+      "cms_50_percent": 96.65,
+      "decidability_d_prime": 1.6387,
+      "mu_genuine": 0.2114,
+      "std_genuine": 0.0594,
+      "mu_impostor": 0.2966,
+      "std_impostor": 0.0433
+    },
+    {
+      "file": "distance_matrix_lbp_vertical.npz",
+      "method": "Partitioned LBP Vertical (1x4)",
+      "n_classes": 90,
+      "n_probes": 269,
+      "rank1_rr_percent": 57.62,
+      "cms_5_percent": 81.41,
+      "cms_10_percent": 85.5,
+      "cms_20_percent": 88.85,
+      "cms_50_percent": 94.8,
+      "decidability_d_prime": 0.8277,
+      "mu_genuine": 0.0312,
+      "std_genuine": 0.0264,
+      "mu_impostor": 0.0527,
+      "std_impostor": 0.0256
+    },
+    {
+      "file": "distance_matrix_lbp_horizontal.npz",
+      "method": "Partitioned LBP Horizontal (4x1)",
+      "n_classes": 90,
+      "n_probes": 269,
+      "rank1_rr_percent": 44.24,
+      "cms_5_percent": 69.52,
+      "cms_10_percent": 76.58,
+      "cms_20_percent": 85.13,
+      "cms_50_percent": 95.17,
+      "decidability_d_prime": 0.8459,
+      "mu_genuine": 0.0295,
+      "std_genuine": 0.0243,
+      "mu_impostor": 0.0505,
+      "std_impostor": 0.0254
+    },
+    {
+      "file": "distance_matrix_mobilenetv3_small.npz",
+      "method": "MobileNetV3-Small (Pretrained)",
+      "n_classes": 90,
+      "n_probes": 269,
+      "rank1_rr_percent": 51.67,
+      "cms_5_percent": 70.63,
+      "cms_10_percent": 79.18,
+      "cms_20_percent": 87.36,
+      "cms_50_percent": 94.42,
+      "decidability_d_prime": 1.2541,
+      "mu_genuine": 0.1618,
+      "std_genuine": 0.1,
+      "mu_impostor": 0.3027,
+      "std_impostor": 0.1235
+    },
+    {
+      "file": "distance_matrix_dinov2_vits14.npz",
+      "method": "DINOv2 ViT-S/14 (Pretrained)",
+      "n_classes": 90,
+      "n_probes": 269,
+      "rank1_rr_percent": 47.58,
+      "cms_5_percent": 73.61,
+      "cms_10_percent": 78.81,
+      "cms_20_percent": 87.73,
+      "cms_50_percent": 95.54,
+      "decidability_d_prime": 1.2146,
+      "mu_genuine": 0.161,
+      "std_genuine": 0.0715,
+      "mu_impostor": 0.2498,
+      "std_impostor": 0.0747
+    }
+  ]
+}
